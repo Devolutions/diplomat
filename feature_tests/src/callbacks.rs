@@ -85,8 +85,34 @@ pub mod ffi {
             };
             cb_struct(input)
         }
+        #[diplomat::attr(not(dotnet), disable)]
+        pub fn test_slices_cb(
+            empty: bool,
+            cb: impl Fn(
+                &[u8],
+                &[u16],
+                &[u32],
+                &str,
+                &diplomat_runtime::DiplomatUnvalidatedUtf8,
+                &diplomat_runtime::DiplomatUnvalidatedUtf16,
+            ) -> bool,
+        ) -> bool {
+            if empty {
+                cb(&[], &[], &[], "", b"", &[])
+            } else {
+                let utf16: Vec<u16> = "hi😀".encode_utf16().collect();
+                cb(
+                    &[1, 2, 255],
+                    &[10, 65535],
+                    &[100, 0xDEAD_BEEF],
+                    "hello",
+                    b"\xff\x00raw",
+                    &utf16,
+                )
+            }
+        }
         #[diplomat::cfg(not(supports = "callback_returns_must_be_fallible"))]
-        #[diplomat::attr(any(kotlin, dotnet), disable)]
+        #[diplomat::attr(kotlin, disable)]
         pub fn test_str_cb_arg(f: impl Fn(&str) -> i32) -> i32 {
             f("bananna")
         }
@@ -109,7 +135,6 @@ pub mod ffi {
         }
 
         #[diplomat::cfg(not(supports = "callback_returns_must_be_fallible"))]
-        #[diplomat::attr(dotnet, disable)]
         pub fn test_slice_cb_arg(arg: &[u8], f: impl Fn(&[u8])) {
             f(arg);
         }

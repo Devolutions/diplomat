@@ -73,4 +73,38 @@ public partial struct CallbackWrapper
             return CallbackTestingStruct.FromFFI(result);
         }
     }
+
+
+    public static bool TestSlicesCb(bool empty, Func<byte[], ushort[], uint[], string, byte[], string, bool> cb)
+    {
+        unsafe
+        {
+            if (cb == null) throw new ArgumentNullException(nameof(cb));
+            return Raw.CallbackWrapper.TestSlicesCb(empty, Callback_CallbackWrapper_test_slices_cb_cb.Create(cb));
+        }
+    }
+
+
+    public static int TestStrCbArg(Func<string, int> f)
+    {
+        unsafe
+        {
+            if (f == null) throw new ArgumentNullException(nameof(f));
+            return Raw.CallbackWrapper.TestStrCbArg(Callback_CallbackWrapper_test_str_cb_arg_f.Create(f));
+        }
+    }
+
+
+    public static void TestSliceCbArg(byte[] arg, Action<byte[]> f)
+    {
+        unsafe
+        {
+            if (arg == null) throw new ArgumentNullException(nameof(arg));
+            if (f == null) throw new ArgumentNullException(nameof(f));
+            fixed (byte* argPtr = arg)
+            {
+                Raw.CallbackWrapper.TestSliceCbArg(new DiplomatSliceU8 { Ptr = argPtr, Len = (nuint)arg.Length }, Callback_CallbackWrapper_test_slice_cb_arg_f.Create(f));
+            }
+        }
+    }
 }

@@ -239,9 +239,12 @@ CallbackHolder holder = CallbackHolder.New(v => v + 1);
 int four = holder.Call(3);
 ```
 
-A callback can take primitives, enums and structs, and can return nothing or any of those.
-Strings, slices, opaques, `Option` and `Result` are not supported in callbacks yet; such a
-method is rejected during generation, so disable it with `#[diplomat::attr(dotnet, disable)]`.
+A callback can take primitives, enums, structs, strings (`&str`, `&DiplomatUnvalidatedUtf8`,
+`&DiplomatUnvalidatedUtf16`) and immutable primitive slices (`&[u8]`, `&[u16]`, `&[u32]`).
+Strings and slices are copied into managed values before the delegate runs. A callback can
+return nothing, a primitive, an enum or a struct. Opaques, `Option` and `Result` are not
+supported in callbacks yet; such a method is rejected during generation, so disable it with
+`#[diplomat::attr(dotnet, disable)]`.
 
 The delegate stays alive for as long as Rust holds the callback, and is released when Rust
 drops it: at the end of the call for a plain `impl Fn`, or when the Rust value that stored a

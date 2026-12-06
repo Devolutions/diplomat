@@ -4849,6 +4849,54 @@ mod test {
     }
 
     #[test]
+    fn string_and_slice_callback_parameters_are_copied() {
+        let (files, errors) = run_dotnet(callback_test_module(quote! {
+            pub fn run(f: impl Fn(&str, &DiplomatUnvalidatedUtf16, &[u8], &[u32])) {
+                unimplemented!()
+            }
+        }));
+
+        assert!(errors.is_empty(), "unexpected diagnostics: {errors:?}");
+        let holder = files.get("Holder.cs").expect("expected Holder.cs output");
+        assert!(
+            holder.contains("Run(Action<string, string, byte[], uint[]> f)"),
+            "got:\n{holder}"
+        );
+        let glue = files
+            .get("Callback_Holder_run_f.cs")
+            .expect("expected the callback glue");
+        assert!(
+            glue.contains(
+                "Run(IntPtr data, DiplomatSliceU8 arg0, DiplomatSliceU16 arg1, \
+                 DiplomatSliceU8 arg2, DiplomatSliceU32 arg3);"
+            ),
+            "got:\n{glue}"
+        );
+        assert!(
+            glue.contains(
+                "(DiplomatCallback.CopyUtf8(arg0), DiplomatCallback.CopyUtf16(arg1), \
+                 DiplomatCallback.CopyU8(arg2), DiplomatCallback.CopyU32(arg3));"
+            ),
+            "got:\n{glue}"
+        );
+    }
+
+    #[test]
+    fn a_mutable_slice_callback_parameter_is_rejected() {
+        let (_, errors) = run_dotnet(callback_test_module(quote! {
+            pub fn run(f: impl Fn(&mut [u8])) {
+                unimplemented!()
+            }
+        }));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("callback `f` takes an unsupported slice parameter")),
+            "got: {errors:?}"
+        );
+    }
+
+    #[test]
     fn unsupported_callback_shapes_are_rejected() {
         let cases = [
             (

@@ -47,6 +47,49 @@ internal struct DiplomatCallback
         Environment.FailFast("A callback passed to Rust threw an exception.", exception);
     }
 
+    internal static unsafe string CopyUtf8(DiplomatSliceU8 slice)
+    {
+        if (slice.Len == 0)
+        {
+            return string.Empty;
+        }
+
+        return System.Text.Encoding.UTF8.GetString(slice.Ptr, checked((int)slice.Len));
+    }
+
+    internal static unsafe string CopyUtf16(DiplomatSliceU16 slice)
+    {
+        if (slice.Len == 0)
+        {
+            return string.Empty;
+        }
+
+        return new string(slice.Ptr, 0, checked((int)slice.Len));
+    }
+
+    internal static unsafe byte[] CopyU8(DiplomatSliceU8 slice) => Copy(slice.Ptr, slice.Len);
+
+    internal static unsafe ushort[] CopyU16(DiplomatSliceU16 slice) => Copy((ushort*)slice.Ptr, slice.Len);
+
+    internal static unsafe uint[] CopyU32(DiplomatSliceU32 slice) => Copy(slice.Ptr, slice.Len);
+
+    private static unsafe T[] Copy<T>(T* ptr, nuint len) where T : unmanaged
+    {
+        if (len == 0)
+        {
+            return Array.Empty<T>();
+        }
+
+        int count = checked((int)len);
+        T[] copy = new T[count];
+        long byteLength = (long)count * sizeof(T);
+        fixed (T* dst = copy)
+        {
+            Buffer.MemoryCopy(ptr, dst, byteLength, byteLength);
+        }
+        return copy;
+    }
+
 #if __IOS__
     [MonoPInvokeCallback(typeof(Destructor))]
 #endif

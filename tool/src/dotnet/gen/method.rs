@@ -3155,6 +3155,50 @@ impl<'ctx, 'tcx> ItemGenContext<'ctx, 'tcx> {
                     let managed_expr = format!("{ty}.FromFFI({name})");
                     (ty, raw_decl, managed_expr)
                 }
+                hir::Type::Slice(slice) => {
+                    let (managed, raw, copy) = match slice {
+                        hir::Slice::Str(_, hir::StringEncoding::Utf8) => {
+                            ("string", "DiplomatSliceU8", "CopyUtf8")
+                        }
+                        hir::Slice::Str(_, hir::StringEncoding::UnvalidatedUtf8) => {
+                            ("byte[]", "DiplomatSliceU8", "CopyU8")
+                        }
+                        hir::Slice::Str(_, hir::StringEncoding::UnvalidatedUtf16) => {
+                            ("string", "DiplomatSliceU16", "CopyUtf16")
+                        }
+                        hir::Slice::Primitive(MaybeOwn::Borrow(borrow), prim)
+                            if borrow.mutability == hir::Mutability::Immutable =>
+                        {
+                            match self.lower_primitive(prim)? {
+                                DotnetPrimitives::Byte => ("byte[]", "DiplomatSliceU8", "CopyU8"),
+                                DotnetPrimitives::UShort => {
+                                    ("ushort[]", "DiplomatSliceU16", "CopyU16")
+                                }
+                                DotnetPrimitives::UInt => ("uint[]", "DiplomatSliceU32", "CopyU32"),
+                                other => {
+                                    self.errors.push_error(format!(
+                                        "[.NET backend] callback `{arg_name}` takes an \
+                                         unsupported slice element type `{other}`; `&[u8]`, \
+                                         `&[u16]` and `&[u32]` are supported"
+                                    ));
+                                    return None;
+                                }
+                            }
+                        }
+                        other => {
+                            self.errors.push_error(format!(
+                                "[.NET backend] callback `{arg_name}` takes an unsupported slice \
+                                 parameter `{other:?}`"
+                            ));
+                            return None;
+                        }
+                    };
+                    (
+                        managed.to_string(),
+                        format!("{raw} {name}"),
+                        format!("DiplomatCallback.{copy}({name})"),
+                    )
+                }
                 other => {
                     self.errors.push_error(format!(
                         "[.NET backend] callback `{arg_name}` takes a parameter type that is \

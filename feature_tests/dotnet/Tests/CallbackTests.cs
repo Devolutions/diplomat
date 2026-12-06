@@ -62,6 +62,56 @@ public class CallbackTests
     }
 
     [Fact]
+    public void Callback_ReceivesUtf8String()
+    {
+        string? seen = null;
+        int len = CallbackWrapper.TestStrCbArg(s =>
+        {
+            seen = s;
+            return s.Length;
+        });
+
+        Assert.Equal("bananna", seen);
+        Assert.Equal(7, len);
+    }
+
+    [Fact]
+    public void Callback_ReceivesByteSlice()
+    {
+        byte[]? seen = null;
+        CallbackWrapper.TestSliceCbArg(new byte[] { 1, 2, 3 }, bytes => seen = bytes);
+        Assert.Equal(new byte[] { 1, 2, 3 }, seen);
+    }
+
+    [Fact]
+    public void Callback_CopiesAllSliceAndStringTypes_IncludingEmpty()
+    {
+        bool nonEmpty = CallbackWrapper.TestSlicesCb(false, (u8s, u16s, u32s, utf8, rawUtf8, utf16) =>
+        {
+            Assert.Equal(new byte[] { 1, 2, 255 }, u8s);
+            Assert.Equal(new ushort[] { 10, 65535 }, u16s);
+            Assert.Equal(new uint[] { 100, 0xDEAD_BEEFu }, u32s);
+            Assert.Equal("hello", utf8);
+            Assert.Equal(new byte[] { 0xFF, 0x00, (byte)'r', (byte)'a', (byte)'w' }, rawUtf8);
+            Assert.Equal("hi😀", utf16);
+            return true;
+        });
+        Assert.True(nonEmpty);
+
+        bool empty = CallbackWrapper.TestSlicesCb(true, (u8s, u16s, u32s, utf8, rawUtf8, utf16) =>
+        {
+            Assert.Empty(u8s);
+            Assert.Empty(u16s);
+            Assert.Empty(u32s);
+            Assert.Equal(string.Empty, utf8);
+            Assert.Empty(rawUtf8);
+            Assert.Equal(string.Empty, utf16);
+            return false;
+        });
+        Assert.False(empty);
+    }
+
+    [Fact]
     public void NullCallback_Throws()
     {
         Assert.Throws<ArgumentNullException>(() => CallbackWrapper.TestNoArgs(null!));
