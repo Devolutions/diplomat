@@ -5,6 +5,12 @@ use super::DotnetPrimitives;
 /// The C# glue for one `impl Fn` / `impl FnMut` parameter: the function Rust
 /// calls, which finds the caller's delegate and runs it. Every callback
 /// parameter gets its own, since each has its own signature.
+///
+/// With `callback_returns_must_be_fallible` enabled, every callback returns
+/// `Result<T, E>` where `E` is an enum carrying a `#[diplomat::attr(*, ffi_error)]`
+/// variant. Expected business errors throw `{E}Exception` -> `Err(ex.Inner)`;
+/// any unexpected exception is stored on the callback's `DiplomatCallbackBox`
+/// and returned as `Err(E.{ffi_error_variant})` instead of aborting the process.
 #[derive(Template)]
 #[template(path = "dotnet/callback.cs.jinja", escape = "none")]
 pub(crate) struct DotnetCallback {
@@ -12,10 +18,18 @@ pub(crate) struct DotnetCallback {
     /// `Callback_{method ABI name}_{parameter}`, the name the C backend gives
     /// the same callback.
     pub(crate) name: String,
-    /// The delegate the caller passes, such as `Func<int, int>`.
+    /// The delegate the caller passes, such as `Func<int, int>` or `Action`.
     pub(super) delegate_type: String,
-    /// `None` when the callback returns nothing.
+    /// `None` for `Result<(), E>`; `Some` for `Result<T, E>`.
     pub(super) ok: Option<CallbackValue>,
+    /// Wire struct name, e.g. `DiplomatResultIntFFIError`.
+    pub(super) raw_result_type: String,
+    /// Generated exception class name, e.g. `FFIErrorException`.
+    pub(super) exception_name: String,
+    /// C# error enum name, e.g. `FFIError`.
+    pub(super) error_enum_type: String,
+    /// C# enum variant marked `ffi_error`, e.g. `FFI`.
+    pub(super) ffi_error_variant: String,
     pub(super) params: Vec<DotnetCallbackParam>,
 }
 
@@ -67,13 +81,6 @@ impl CallbackValue {
         }
     }
 
-    fn raw_type(&self) -> String {
-        match self {
-            Self::Struct(name) => format!("Raw.{name}"),
-            Self::Primitive(_) | Self::Enum(_) => self.managed_type(),
-        }
-    }
-
     fn to_raw_expr(&self, expr: &str) -> String {
         match self {
             Self::Struct(_) => format!("{expr}.AsFFI()"),
@@ -101,17 +108,6 @@ impl DotnetCallback {
             .collect()
     }
 
-    fn raw_return_type(&self) -> String {
-        match &self.ok {
-            Some(value) => value.raw_type(),
-            None => "void".to_string(),
-        }
-    }
-
-    fn returns_bool(&self) -> bool {
-        matches!(&self.ok, Some(CallbackValue::Primitive(p)) if p.is_bool())
-    }
-
     fn raw_params(&self) -> String {
         self.params
             .iter()
@@ -126,17 +122,27 @@ impl DotnetCallback {
             .map(|p| p.managed_expr.as_str())
             .collect();
         format!(
-            "(({})GCHandle.FromIntPtr(data).Target!)({})",
+            "(({})box.Callback)({})",
             self.delegate_type,
             managed_args.join(", ")
         )
     }
 
-    fn call_statement(&self) -> String {
+    fn call_lines(&self) -> Vec<String> {
         let call = self.invoke_expr();
         match &self.ok {
-            None => format!("{call};"),
-            Some(value) => format!("return {};", value.to_raw_expr(&call)),
+            None => vec![
+                format!("{call};"),
+                format!("return Raw.{}.FromOk();", self.raw_result_type),
+            ],
+            Some(v) => {
+                let managed = v.managed_type();
+                let raw_value = v.to_raw_expr("result");
+                vec![
+                    format!("{managed} result = {call};"),
+                    format!("return Raw.{}.FromOk({raw_value});", self.raw_result_type),
+                ]
+            }
         }
     }
 }

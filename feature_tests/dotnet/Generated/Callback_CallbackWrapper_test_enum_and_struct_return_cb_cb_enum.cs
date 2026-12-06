@@ -12,7 +12,7 @@ namespace Somelib.Diplomat;
 internal static class Callback_CallbackWrapper_test_enum_and_struct_return_cb_cb_enum
 {
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate FFIError Run(IntPtr data, [MarshalAs(UnmanagedType.U1)] bool arg0, FFIError arg1);
+    private delegate Raw.DiplomatResultFFIErrorFFIError Run(IntPtr data, [MarshalAs(UnmanagedType.U1)] bool arg0, FFIError arg1);
 
     // Rust calls through this pointer for as long as it holds a callback, so
     // the delegate behind it has to stay alive for the whole process.
@@ -24,19 +24,31 @@ internal static class Callback_CallbackWrapper_test_enum_and_struct_return_cb_cb
         return DiplomatCallback.Create(callback, s_runPointer);
     }
 
+    internal static DiplomatCallback Create(DiplomatCallbackBox box)
+    {
+        return DiplomatCallback.Create(box, s_runPointer);
+    }
+
 #if __IOS__
     [MonoPInvokeCallback(typeof(Run))]
 #endif
-    private static FFIError Invoke(IntPtr data, [MarshalAs(UnmanagedType.U1)] bool arg0, FFIError arg1)
+    private static Raw.DiplomatResultFFIErrorFFIError Invoke(IntPtr data, [MarshalAs(UnmanagedType.U1)] bool arg0, FFIError arg1)
     {
+        DiplomatCallbackBox box = (DiplomatCallbackBox)GCHandle.FromIntPtr(data).Target!;
+        box.UnhandledException = null;
         try
         {
-            return ((Func<bool, FFIError, FFIError>)GCHandle.FromIntPtr(data).Target!)(arg0, arg1);
+            FFIError result = ((Func<bool, FFIError, FFIError>)box.Callback)(arg0, arg1);
+            return Raw.DiplomatResultFFIErrorFFIError.FromOk(result);
+        }
+        catch (FFIErrorException exception)
+        {
+            return Raw.DiplomatResultFFIErrorFFIError.FromErr(exception.Inner);
         }
         catch (Exception exception)
         {
-            DiplomatCallback.FailFast(exception);
-            throw;
+            box.UnhandledException = exception;
+            return Raw.DiplomatResultFFIErrorFFIError.FromErr(FFIError.Ffi);
         }
     }
 }

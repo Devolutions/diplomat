@@ -68,22 +68,35 @@ pub mod ffi {
             f().unwrap() + g(5).unwrap()
         }
 
+        #[diplomat::cfg(not(supports = "callback_returns_must_be_fallible"))]
+        #[diplomat::attr(kotlin, disable)]
+        pub fn test_str_cb_arg(f: impl Fn(&str) -> i32) -> i32 {
+            f("bananna")
+        }
+        #[diplomat::cfg(supports = "callback_returns_must_be_fallible")]
+        pub fn test_str_cb_arg_fallible(f: impl Fn(&str) -> Result<i32, FFIError>) -> i32 {
+            f("bananna").unwrap()
+        }
+
+        #[diplomat::cfg(not(supports = "callback_returns_must_be_fallible"))]
+        #[diplomat::attr(kotlin, disable)]
+        pub fn test_opaque_cb_arg<'a>(cb: impl Fn(&mut MyString), a: &'a mut MyString) {
+            cb(a);
+        }
+        #[diplomat::cfg(supports = "callback_returns_must_be_fallible")]
+        #[diplomat::attr(dotnet, disable)]
+        pub fn test_opaque_cb_arg_fallible<'a>(
+            cb: impl Fn(&mut MyString) -> Result<(), FFIError>,
+            a: &'a mut MyString,
+        ) {
+            cb(a).unwrap();
+        }
         #[diplomat::attr(not(dotnet), disable)]
-        pub fn test_enum_and_struct_return_cb(
-            flag: bool,
-            cb_enum: impl Fn(bool, FFIError) -> FFIError,
-            cb_struct: impl Fn(CallbackTestingStruct) -> CallbackTestingStruct,
-        ) -> CallbackTestingStruct {
-            let picked = cb_enum(flag, FFIError::User);
-            let input = CallbackTestingStruct {
-                x: if flag { 10 } else { -10 },
-                y: if matches!(picked, FFIError::User) {
-                    20
-                } else {
-                    30
-                },
-            };
-            cb_struct(input)
+        pub fn test_disposable_opaque_cb_arg<'a>(
+            cb: impl Fn(&mut CallbackBuffer) -> Result<(), FFIError>,
+            a: &'a mut CallbackBuffer,
+        ) {
+            cb(a).unwrap();
         }
         #[diplomat::attr(not(dotnet), disable)]
         pub fn test_slices_cb(
@@ -95,8 +108,8 @@ pub mod ffi {
                 &str,
                 &diplomat_runtime::DiplomatUnvalidatedUtf8,
                 &diplomat_runtime::DiplomatUnvalidatedUtf16,
-            ) -> bool,
-        ) -> bool {
+            ) -> Result<bool, FFIError>,
+        ) -> Result<bool, FFIError> {
             if empty {
                 cb(&[], &[], &[], "", b"", &[])
             } else {
@@ -112,17 +125,27 @@ pub mod ffi {
             }
         }
         #[diplomat::attr(not(dotnet), disable)]
-        pub fn test_disposable_opaque_cb_arg<'a>(
-            cb: impl Fn(&mut CallbackBuffer),
-            a: &'a mut CallbackBuffer,
-        ) {
-            cb(a);
+        pub fn test_enum_and_struct_return_cb(
+            flag: bool,
+            cb_enum: impl Fn(bool, FFIError) -> Result<FFIError, FFIError>,
+            cb_struct: impl Fn(CallbackTestingStruct) -> Result<CallbackTestingStruct, FFIError>,
+        ) -> Result<CallbackTestingStruct, FFIError> {
+            let err_val = cb_enum(flag, FFIError::User)?;
+            let input = CallbackTestingStruct {
+                x: if flag { 10 } else { -10 },
+                y: if matches!(err_val, FFIError::User) {
+                    20
+                } else {
+                    30
+                },
+            };
+            cb_struct(input)
         }
         #[diplomat::attr(not(dotnet), disable)]
         pub fn test_owned_opaque_cb(
             include_optional: bool,
-            cb: impl Fn(&str, Box<CallbackBuffer>, Option<Box<CallbackBuffer>>),
-        ) {
+            cb: impl Fn(&str, Box<CallbackBuffer>, Option<Box<CallbackBuffer>>) -> Result<(), FFIError>,
+        ) -> Result<(), FFIError> {
             let first = Box::new(CallbackBuffer("owned-first".into()));
             let second = include_optional.then(|| Box::new(CallbackBuffer("owned-second".into())));
             cb("tag", first, second)
@@ -131,31 +154,24 @@ pub mod ffi {
         pub fn test_shared_and_opt_opaque_cb<'a>(
             pass_some: bool,
             a: &'a CallbackBuffer,
-            cb: impl Fn(&CallbackBuffer, Option<&CallbackBuffer>),
-        ) {
+            cb: impl Fn(&CallbackBuffer, Option<&CallbackBuffer>) -> Result<(), FFIError>,
+        ) -> Result<(), FFIError> {
             cb(a, pass_some.then_some(a))
         }
-        #[diplomat::cfg(not(supports = "callback_returns_must_be_fallible"))]
-        #[diplomat::attr(kotlin, disable)]
-        pub fn test_str_cb_arg(f: impl Fn(&str) -> i32) -> i32 {
-            f("bananna")
+        #[diplomat::attr(not(dotnet), disable)]
+        pub fn test_mut_opaque_cb_fallible<'a>(
+            a: &'a mut CallbackBuffer,
+            cb: impl Fn(&mut CallbackBuffer) -> Result<(), FFIError>,
+        ) -> Result<(), FFIError> {
+            cb(a)
         }
-        #[diplomat::cfg(supports = "callback_returns_must_be_fallible")]
-        pub fn test_str_cb_arg_fallible(f: impl Fn(&str) -> Result<i32, FFIError>) -> i32 {
-            f("bananna").unwrap()
-        }
-
-        #[diplomat::cfg(not(supports = "callback_returns_must_be_fallible"))]
-        #[diplomat::attr(any(kotlin, dotnet), disable)]
-        pub fn test_opaque_cb_arg<'a>(cb: impl Fn(&mut MyString), a: &'a mut MyString) {
-            cb(a);
-        }
-        #[diplomat::cfg(supports = "callback_returns_must_be_fallible")]
-        pub fn test_opaque_cb_arg_fallible<'a>(
-            cb: impl Fn(&mut MyString) -> Result<(), FFIError>,
-            a: &'a mut MyString,
-        ) {
-            cb(a).unwrap();
+        #[diplomat::attr(not(dotnet), disable)]
+        pub fn test_two_action_callbacks(
+            f: impl Fn() -> Result<(), FFIError>,
+            g: impl Fn() -> Result<(), FFIError>,
+        ) -> Result<(), FFIError> {
+            f()?;
+            g()
         }
 
         #[diplomat::cfg(not(supports = "callback_returns_must_be_fallible"))]
@@ -164,32 +180,32 @@ pub mod ffi {
         }
 
         #[diplomat::cfg(not(supports = "callback_returns_must_be_fallible"))]
-        #[diplomat::attr(any(kotlin, dotnet), disable)]
+        #[diplomat::attr(kotlin, disable)]
         pub fn test_result_output(t: impl Fn() -> Result<(), ()>) {
             assert_eq!(t(), Ok(()));
         }
 
         #[diplomat::cfg(not(supports = "callback_returns_must_be_fallible"))]
-        #[diplomat::attr(any(kotlin, dotnet), disable)]
+        #[diplomat::attr(kotlin, disable)]
         pub fn test_result_usize_output(t: impl Fn() -> Result<usize, ()>) {
             assert_eq!(t(), Ok(0));
         }
 
         #[diplomat::cfg(not(supports = "callback_returns_must_be_fallible"))]
-        #[diplomat::attr(any(kotlin, dotnet), disable)]
+        #[diplomat::attr(kotlin, disable)]
         pub fn test_option_output(t: impl Fn() -> Option<()>) {
             assert_eq!(t(), None);
         }
 
         #[diplomat::cfg(not(supports = "callback_returns_must_be_fallible"))]
-        #[diplomat::attr(any(kotlin, dotnet), disable)]
+        #[diplomat::attr(kotlin, disable)]
         pub fn test_diplomat_option_output(t: impl Fn() -> DiplomatOption<u32>) {
             let out = t();
             assert_eq!(out.into_option(), Some(0));
         }
 
         #[diplomat::cfg(not(supports = "callback_returns_must_be_fallible"))]
-        #[diplomat::attr(any(kotlin, dotnet), disable)]
+        #[diplomat::attr(kotlin, disable)]
         pub fn test_option_opaque<'a>(
             t: impl Fn() -> Option<&'a crate::structs::ffi::Opaque>,
             w: &mut DiplomatWrite,
@@ -202,13 +218,13 @@ pub mod ffi {
         }
 
         #[diplomat::cfg(not(supports = "callback_returns_must_be_fallible"))]
-        #[diplomat::attr(any(kotlin, dotnet), disable)]
+        #[diplomat::attr(kotlin, disable)]
         pub fn test_owned_opaque(t: impl Fn(Box<crate::structs::ffi::Opaque>)) {
             t(crate::structs::ffi::Opaque::from_str("Some string"))
         }
 
         #[diplomat::cfg(not(supports = "callback_returns_must_be_fallible"))]
-        #[diplomat::attr(any(kotlin, dotnet), disable)]
+        #[diplomat::attr(kotlin, disable)]
         pub fn test_diplomat_result(t: impl Fn() -> DiplomatResult<usize, usize>) {
             let out = t();
             assert_eq!(out.as_ref().err().cloned(), Some(10));
@@ -226,7 +242,7 @@ pub mod ffi {
             a.get_debug_str(w);
         }
 
-        #[diplomat::attr(any(kotlin, dotnet), disable)]
+        #[diplomat::attr(kotlin, disable)]
         #[diplomat::cfg(not(supports = "callback_returns_must_be_fallible"))]
         pub fn test_inner_conversion(
             t: impl Fn() -> Result<crate::structs::ffi::MyStructContainingAnOption, usize>,
@@ -272,7 +288,7 @@ pub mod ffi {
             assert_eq!(sl[1].b, 'f' as u32);
         }
 
-        #[diplomat::attr(any(kotlin, dotnet), disable)]
+        #[diplomat::attr(kotlin, disable)]
         #[diplomat::cfg(not(supports = "callback_returns_must_be_fallible"))]
         pub fn test_opaque_result_error<'a>(
             t: impl Fn() -> Result<(), &'a crate::structs::ffi::Opaque>,
@@ -454,7 +470,7 @@ pub mod ffi {
         ),
         disable
     )]
-    #[diplomat::attr(any(kotlin, dotnet), disable)]
+    #[diplomat::attr(kotlin, disable)]
     pub fn free_callback_holder(f: impl Fn() -> Result<(), ()>) {
         assert_eq!(f(), Ok(()))
     }

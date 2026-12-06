@@ -12,10 +12,7 @@ namespace {{ namespace }}.Diplomat;
 internal static {% if needs_unsafe() %}unsafe {% endif %}class {{ name }}
 {
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    {%- if returns_bool() %}
-    [return: MarshalAs(UnmanagedType.U1)]
-    {%- endif %}
-    private delegate {{ raw_return_type() }} Run(IntPtr data{{ raw_params() }});
+    private delegate Raw.{{ raw_result_type }} Run(IntPtr data{{ raw_params() }});
 
     // Rust calls through this pointer for as long as it holds a callback, so
     // the delegate behind it has to stay alive for the whole process.
@@ -27,14 +24,18 @@ internal static {% if needs_unsafe() %}unsafe {% endif %}class {{ name }}
         return DiplomatCallback.Create(callback, s_runPointer);
     }
 
+    internal static DiplomatCallback Create(DiplomatCallbackBox box)
+    {
+        return DiplomatCallback.Create(box, s_runPointer);
+    }
+
 #if __IOS__
     [MonoPInvokeCallback(typeof(Run))]
 #endif
-    {%- if returns_bool() %}
-    [return: MarshalAs(UnmanagedType.U1)]
-    {%- endif %}
-    private static {{ raw_return_type() }} Invoke(IntPtr data{{ raw_params() }})
+    private static Raw.{{ raw_result_type }} Invoke(IntPtr data{{ raw_params() }})
     {
+        DiplomatCallbackBox box = (DiplomatCallbackBox)GCHandle.FromIntPtr(data).Target!;
+        box.UnhandledException = null;
         try
         {
             {%- let owned = owned_opaques() %}
@@ -85,7 +86,9 @@ internal static {% if needs_unsafe() %}unsafe {% endif %}class {{ name }}
                 {{ borrow.handle_var }} = {{ borrow.managed_var }}._diplomatHandle;
                 {%- endif %}
                 {%- endfor %}
-                {{ call_statement() }}
+                {%- for line in call_lines() %}
+                {{ line }}
+                {%- endfor %}
             }
             finally
             {
@@ -94,13 +97,19 @@ internal static {% if needs_unsafe() %}unsafe {% endif %}class {{ name }}
                 {%- endfor %}
             }
             {%- else %}
-            {{ call_statement() }}
+            {%- for line in call_lines() %}
+            {{ line }}
+            {%- endfor %}
             {%- endif %}
+        }
+        catch ({{ exception_name }} exception)
+        {
+            return Raw.{{ raw_result_type }}.FromErr(exception.Inner);
         }
         catch (Exception exception)
         {
-            DiplomatCallback.FailFast(exception);
-            throw;
+            box.UnhandledException = exception;
+            return Raw.{{ raw_result_type }}.FromErr({{ error_enum_type }}.{{ ffi_error_variant }});
         }
     }
 }

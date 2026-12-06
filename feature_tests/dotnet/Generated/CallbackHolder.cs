@@ -60,12 +60,12 @@ public partial class CallbackHolder
     /// <returns>
     /// A <c>CallbackHolder</c> allocated on Rust side.
     /// </returns>
-    public static CallbackHolder New(Func<int, int> func)
+    public static CallbackHolder NewFallible(Func<int, int> func)
     {
         unsafe
         {
             if (func == null) throw new ArgumentNullException(nameof(func));
-            Raw.CallbackHolder* result = Raw.CallbackHolder.New(Callback_CallbackHolder_new_func.Create(func));
+            Raw.CallbackHolder* result = Raw.CallbackHolder.NewFallible(Callback_CallbackHolder_new_fallible_func.Create(func));
             return new CallbackHolder(result);
         }
     }

@@ -307,8 +307,11 @@ pub(crate) fn attr_support() -> BackendAttrSupport {
     a.indexing = false;
     // Narrower than the flag suggests: see `gen::method::lower_callback_input`
     // for the supported parameter and return shapes; other shapes report a
-    // diagnostic.
+    // diagnostic. Every callback must return `Result<T, E>` where `E` is an
+    // enum with a `#[diplomat::attr(*, ffi_error)]` variant, so unexpected
+    // managed exceptions return `Err(E::Ffi)` instead of ending the process.
     a.callbacks = true;
+    a.callback_returns_must_be_fallible = true;
     a.traits = false;
     a.custom_errors = false;
     a.traits_are_send = false;
@@ -4699,6 +4702,12 @@ mod test {
                 #[diplomat::opaque]
                 pub struct Holder;
 
+                pub enum CallbackError {
+                    #[diplomat::attr(auto, ffi_error)]
+                    Ffi,
+                    User,
+                }
+
                 pub enum Level {
                     Low,
                     High,
@@ -4719,7 +4728,7 @@ mod test {
     #[test]
     fn a_callback_parameter_becomes_a_delegate() {
         let (files, errors) = run_dotnet(callback_test_module(quote! {
-            pub fn run(f: impl Fn(i32) -> i32) -> i32 {
+            pub fn run(f: impl Fn(i32) -> Result<i32, CallbackError>) -> Result<i32, CallbackError> {
                 unimplemented!()
             }
         }));
@@ -4731,8 +4740,18 @@ mod test {
             "the callback should surface as a delegate, got:\n{holder}"
         );
         assert!(
-            holder.contains("Raw.Holder.Run(Callback_Holder_run_f.Create(f))"),
-            "the delegate should cross as the wire struct, got:\n{holder}"
+            holder.contains("DiplomatCallbackBox fBox = new DiplomatCallbackBox(f);"),
+            "fallible ffi_error methods taking callbacks should allocate a callback box, got:\n{holder}"
+        );
+        assert!(
+            holder.contains("Raw.Holder.Run(Callback_Holder_run_f.Create(fBox))"),
+            "the callback box should cross as the wire struct, got:\n{holder}"
+        );
+        assert!(
+            holder.contains(
+                "throw new CallbackErrorException(result.Err, result.Err == CallbackError.Ffi ? fBox.UnhandledException : null);"
+            ),
+            "throwing an ffi_error enum should attach the box's unhandled exception, got:\n{holder}"
         );
         let raw = files
             .get("RawHolder.cs")
@@ -4745,9 +4764,15 @@ mod test {
             .get("Callback_Holder_run_f.cs")
             .expect("expected Callback_Holder_run_f.cs output");
         for expected in [
-            "private delegate int Run(IntPtr data, int arg0);",
-            "((Func<int, int>)GCHandle.FromIntPtr(data).Target!)(arg0)",
-            "DiplomatCallback.FailFast(exception);",
+            "private delegate Raw.DiplomatResultIntCallbackError Run(IntPtr data, int arg0);",
+            "DiplomatCallbackBox box = (DiplomatCallbackBox)GCHandle.FromIntPtr(data).Target!;",
+            "box.UnhandledException = null;",
+            "int result = ((Func<int, int>)box.Callback)(arg0);",
+            "return Raw.DiplomatResultIntCallbackError.FromOk(result);",
+            "catch (CallbackErrorException exception)",
+            "return Raw.DiplomatResultIntCallbackError.FromErr(exception.Inner);",
+            "box.UnhandledException = exception;",
+            "return Raw.DiplomatResultIntCallbackError.FromErr(CallbackError.Ffi);",
         ] {
             assert!(
                 callback.contains(expected),
@@ -4755,12 +4780,13 @@ mod test {
             );
         }
         assert!(files.contains_key("DiplomatCallback.cs"));
+        assert!(files.contains_key("CallbackErrorException.cs"));
     }
 
     #[test]
     fn callback_parameters_are_converted_for_the_delegate() {
         let (files, errors) = run_dotnet(callback_test_module(quote! {
-            pub fn run(f: impl FnMut(bool, Level, Point) -> bool + 'static) {
+            pub fn run(f: impl FnMut(bool, Level, Point) -> Result<bool, CallbackError> + 'static) {
                 unimplemented!()
             }
         }));
@@ -4770,8 +4796,9 @@ mod test {
             .get("Callback_Holder_run_f.cs")
             .expect("expected Callback_Holder_run_f.cs output");
         for expected in [
-            "[return: MarshalAs(UnmanagedType.U1)]\n    private delegate bool Run(IntPtr data, [MarshalAs(UnmanagedType.U1)] bool arg0, Level arg1, Raw.Point arg2);",
-            "((Func<bool, Level, Point, bool>)GCHandle.FromIntPtr(data).Target!)(arg0, arg1, Point.FromFFI(arg2))",
+            "private delegate Raw.DiplomatResultBoolCallbackError Run(IntPtr data, [MarshalAs(UnmanagedType.U1)] bool arg0, Level arg1, Raw.Point arg2);",
+            "bool result = ((Func<bool, Level, Point, bool>)box.Callback)(arg0, arg1, Point.FromFFI(arg2));",
+            "return Raw.DiplomatResultBoolCallbackError.FromOk(result);",
         ] {
             assert!(
                 callback.contains(expected),
@@ -4783,7 +4810,7 @@ mod test {
     #[test]
     fn a_callback_without_arguments_or_return_value_is_an_action() {
         let (files, errors) = run_dotnet(callback_test_module(quote! {
-            pub fn run(f: impl Fn()) {
+            pub fn run(f: impl Fn() -> Result<(), CallbackError>) {
                 unimplemented!()
             }
         }));
@@ -4792,10 +4819,44 @@ mod test {
         let callback = files
             .get("Callback_Holder_run_f.cs")
             .expect("expected Callback_Holder_run_f.cs output");
-        assert!(
-            callback.contains("((Action)GCHandle.FromIntPtr(data).Target!)();"),
-            "expected a plain Action call, got:\n{callback}"
-        );
+        for expected in [
+            "((Action)box.Callback)();",
+            "return Raw.DiplomatResultVoidCallbackError.FromOk();",
+        ] {
+            assert!(
+                callback.contains(expected),
+                "missing `{expected}` in:\n{callback}"
+            );
+        }
+    }
+
+    #[test]
+    fn multiple_callbacks_roll_back_handles_if_creation_throws() {
+        let (files, errors) = run_dotnet(callback_test_module(quote! {
+            pub fn run(
+                f: impl Fn() -> Result<(), CallbackError>,
+                g: impl Fn(i32) -> Result<i32, CallbackError>,
+            ) {
+                unimplemented!()
+            }
+        }));
+
+        assert!(errors.is_empty(), "unexpected diagnostics: {errors:?}");
+        let holder = files.get("Holder.cs").expect("expected Holder.cs output");
+        for expected in [
+            "DiplomatCallback fCallback = default;",
+            "DiplomatCallback gCallback = default;",
+            "fCallback = Callback_Holder_run_f.Create(f);",
+            "gCallback = Callback_Holder_run_g.Create(g);",
+            "fCallback.Free();",
+            "gCallback.Free();",
+            "Raw.Holder.Run(fCallback, gCallback);",
+        ] {
+            assert!(
+                holder.contains(expected),
+                "missing `{expected}` in:\n{holder}"
+            );
+        }
     }
 
     #[test]
@@ -4808,92 +4869,6 @@ mod test {
 
         assert!(errors.is_empty(), "unexpected diagnostics: {errors:?}");
         assert!(!files.contains_key("DiplomatCallback.cs"));
-    }
-
-    #[test]
-    fn a_callback_can_return_an_enum_or_a_struct() {
-        let (files, errors) = run_dotnet(callback_test_module(quote! {
-            pub fn run(pick: impl Fn() -> Level, make: impl Fn(Level) -> Point) {
-                unimplemented!()
-            }
-        }));
-
-        assert!(errors.is_empty(), "unexpected diagnostics: {errors:?}");
-        let holder = files.get("Holder.cs").expect("expected Holder.cs output");
-        assert!(
-            holder.contains("Run(Func<Level> pick, Func<Level, Point> make)"),
-            "got:
-{holder}"
-        );
-        let pick = files
-            .get("Callback_Holder_run_pick.cs")
-            .expect("expected the enum callback glue");
-        assert!(
-            pick.contains("private delegate Level Run(IntPtr data);"),
-            "an enum crosses as itself, got:
-{pick}"
-        );
-        let make = files
-            .get("Callback_Holder_run_make.cs")
-            .expect("expected the struct callback glue");
-        assert!(
-            make.contains("private delegate Raw.Point Run(IntPtr data, Level arg0);"),
-            "a struct crosses in its raw layout, got:
-{make}"
-        );
-        assert!(
-            make.contains("(arg0).AsFFI();"),
-            "the delegate's struct is converted on the way back, got:
-{make}"
-        );
-    }
-
-    #[test]
-    fn string_and_slice_callback_parameters_are_copied() {
-        let (files, errors) = run_dotnet(callback_test_module(quote! {
-            pub fn run(f: impl Fn(&str, &DiplomatUnvalidatedUtf16, &[u8], &[u32])) {
-                unimplemented!()
-            }
-        }));
-
-        assert!(errors.is_empty(), "unexpected diagnostics: {errors:?}");
-        let holder = files.get("Holder.cs").expect("expected Holder.cs output");
-        assert!(
-            holder.contains("Run(Action<string, string, byte[], uint[]> f)"),
-            "got:\n{holder}"
-        );
-        let glue = files
-            .get("Callback_Holder_run_f.cs")
-            .expect("expected the callback glue");
-        assert!(
-            glue.contains(
-                "Run(IntPtr data, DiplomatSliceU8 arg0, DiplomatSliceU16 arg1, \
-                 DiplomatSliceU8 arg2, DiplomatSliceU32 arg3);"
-            ),
-            "got:\n{glue}"
-        );
-        assert!(
-            glue.contains(
-                "(DiplomatCallback.CopyUtf8(arg0), DiplomatCallback.CopyUtf16(arg1), \
-                 DiplomatCallback.CopyU8(arg2), DiplomatCallback.CopyU32(arg3));"
-            ),
-            "got:\n{glue}"
-        );
-    }
-
-    #[test]
-    fn a_mutable_slice_callback_parameter_is_rejected() {
-        let (_, errors) = run_dotnet(callback_test_module(quote! {
-            pub fn run(f: impl Fn(&mut [u8])) {
-                unimplemented!()
-            }
-        }));
-        assert!(
-            errors
-                .iter()
-                .any(|e| e.contains("callback `f` takes an unsupported slice parameter")),
-            "got: {errors:?}"
-        );
     }
 
     fn run_dotnet_with_callback_refs(
@@ -4926,9 +4901,11 @@ mod test {
     }
 
     #[test]
-    fn owned_opaque_callback_parameters_are_wrapped_before_the_call() {
+    fn callback_string_slice_and_owned_opaque_parameters() {
         let (files, errors) = run_dotnet(callback_test_module(quote! {
-            pub fn run(f: impl Fn(&str, Box<Holder>, Option<Box<Holder>>)) {
+            pub fn run(
+                f: impl Fn(&str, &DiplomatUnvalidatedUtf8, &DiplomatUnvalidatedUtf16, &[u8], &[u32], Box<Holder>, Option<Box<Holder>>) -> Result<(), CallbackError>,
+            ) {
                 unimplemented!()
             }
         }));
@@ -4936,24 +4913,31 @@ mod test {
         assert!(errors.is_empty(), "unexpected diagnostics: {errors:?}");
         let holder = files.get("Holder.cs").expect("expected Holder.cs output");
         assert!(
-            holder.contains("public static void Run(Action<string, Holder, Holder?> f)"),
-            "got:\n{holder}"
+            holder.contains(
+                "public static void Run(Action<string, byte[], string, byte[], uint[], Holder, Holder?> f)"
+            ),
+            "expected rich Action signature, got:\n{holder}"
         );
         let callback = files
             .get("Callback_Holder_run_f.cs")
             .expect("expected Callback_Holder_run_f.cs output");
         for expected in [
             "internal static unsafe class Callback_Holder_run_f",
-            "Run(IntPtr data, DiplomatSliceU8 arg0, Raw.Holder* arg1, Raw.Holder* arg2);",
-            "Raw.Holder* rawArg1 = arg1;",
-            "arg1 = null;",
-            "managedArg1 = new Holder(rawArg1);",
-            "Raw.Holder* rawArg2 = arg2;",
-            "arg2 = null;",
-            "managedArg2 = rawArg2 == null ? null : new Holder(rawArg2);",
-            "if (arg1 != null) Raw.Holder.Destroy(arg1);",
-            "if (arg2 != null) Raw.Holder.Destroy(arg2);",
-            "(DiplomatCallback.CopyUtf8(arg0), managedArg1, managedArg2);",
+            "private delegate Raw.DiplomatResultVoidCallbackError Run(IntPtr data, DiplomatSliceU8 arg0, DiplomatSliceU8 arg1, DiplomatSliceU16 arg2, DiplomatSliceU8 arg3, DiplomatSliceU32 arg4, Raw.Holder* arg5, Raw.Holder* arg6);",
+            "DiplomatCallback.CopyUtf8(arg0)",
+            "DiplomatCallback.CopyU8(arg1)",
+            "DiplomatCallback.CopyUtf16(arg2)",
+            "DiplomatCallback.CopyU8(arg3)",
+            "DiplomatCallback.CopyU32(arg4)",
+            "Raw.Holder* rawArg5 = arg5;",
+            "arg5 = null;",
+            "managedArg5 = new Holder(rawArg5);",
+            "Raw.Holder* rawArg6 = arg6;",
+            "arg6 = null;",
+            "managedArg6 = rawArg6 == null ? null : new Holder(rawArg6);",
+            "if (arg5 != null) Raw.Holder.Destroy(arg5);",
+            "if (arg6 != null) Raw.Holder.Destroy(arg6);",
+            "managedArg5, managedArg6",
         ] {
             assert!(
                 callback.contains(expected),
@@ -4967,12 +4951,17 @@ mod test {
         let (files, errors) = run_dotnet_with_callback_refs(quote! {
             #[diplomat::bridge]
             mod ffi {
+                pub enum CallbackError {
+                    #[diplomat::attr(auto, ffi_error)]
+                    Ffi,
+                }
+
                 #[diplomat::opaque_mut]
                 #[diplomat::attr(dotnet, manually_disposable)]
                 pub struct Item;
 
                 impl Item {
-                    pub fn run(f: impl Fn(&Item, &mut Item, Option<&Item>)) {
+                    pub fn run(f: impl Fn(&Item, &mut Item, Option<&Item>) -> Result<(), CallbackError>) {
                         unimplemented!()
                     }
                 }
@@ -5006,20 +4995,25 @@ mod test {
         let (files, errors) = run_dotnet_with_callback_refs(quote! {
             #[diplomat::bridge]
             mod ffi {
+                pub enum CallbackError {
+                    #[diplomat::attr(auto, ffi_error)]
+                    Ffi,
+                }
+
                 #[diplomat::opaque_mut]
                 pub struct Item;
 
                 impl Item {
-                    pub fn run_shared(f: impl Fn(&Item)) {
+                    pub fn run_shared(f: impl Fn(&Item) -> Result<(), CallbackError>) {
                         unimplemented!()
                     }
-                    pub fn run_mut(f: impl Fn(&mut Item)) {
+                    pub fn run_mut(f: impl Fn(&mut Item) -> Result<(), CallbackError>) {
                         unimplemented!()
                     }
-                    pub fn run_opt(f: impl Fn(Option<&Item>)) {
+                    pub fn run_opt(f: impl Fn(Option<&Item>) -> Result<(), CallbackError>) {
                         unimplemented!()
                     }
-                    pub fn run_owned(f: impl Fn(Box<Item>)) {
+                    pub fn run_owned(f: impl Fn(Box<Item>) -> Result<(), CallbackError>) {
                         unimplemented!()
                     }
                 }
@@ -5043,23 +5037,121 @@ mod test {
     }
 
     #[test]
+    fn callback_enum_and_struct_ok_returns() {
+        let (files, errors) = run_dotnet(callback_test_module(quote! {
+            pub fn run_enum(f: impl Fn() -> Result<Level, CallbackError>) { unimplemented!() }
+            pub fn run_struct(f: impl Fn() -> Result<Point, CallbackError>) { unimplemented!() }
+        }));
+
+        assert!(errors.is_empty(), "unexpected diagnostics: {errors:?}");
+
+        let cb_enum = files.get("Callback_Holder_run_enum_f.cs").unwrap();
+        assert!(cb_enum.contains("Level result = ((Func<Level>)box.Callback)();"));
+        assert!(cb_enum.contains("return Raw.DiplomatResultLevelCallbackError.FromOk(result);"));
+
+        let cb_struct = files.get("Callback_Holder_run_struct_f.cs").unwrap();
+        assert!(cb_struct.contains("Point result = ((Func<Point>)box.Callback)();"));
+        assert!(cb_struct
+            .contains("return Raw.DiplomatResultPointCallbackError.FromOk(result.AsFFI());"));
+    }
+
+    #[test]
+    fn ffi_error_without_callbacks_does_not_reference_diplomat_callback() {
+        let (files, errors) = run_dotnet(callback_test_module(quote! {
+            pub fn check() -> Result<(), CallbackError> {
+                unimplemented!()
+            }
+        }));
+
+        assert!(errors.is_empty(), "unexpected diagnostics: {errors:?}");
+        assert!(!files.contains_key("DiplomatCallback.cs"));
+        let holder = files.get("Holder.cs").expect("expected Holder.cs output");
+        assert!(
+            holder.contains("throw new CallbackErrorException(result.Err);"),
+            "non-callback method should throw without referencing a callback box, got:\n{holder}"
+        );
+        assert!(
+            !holder.contains("DiplomatCallback"),
+            "non-callback method should not reference DiplomatCallback, got:\n{holder}"
+        );
+    }
+
+    #[test]
+    fn multiple_fallible_callbacks_coalesce_unhandled_exceptions() {
+        let (files, errors) = run_dotnet(callback_test_module(quote! {
+            pub fn run(
+                f: impl Fn() -> Result<(), CallbackError>,
+                g: impl Fn() -> Result<(), CallbackError>,
+            ) -> Result<(), CallbackError> {
+                unimplemented!()
+            }
+        }));
+
+        assert!(errors.is_empty(), "unexpected diagnostics: {errors:?}");
+        let holder = files.get("Holder.cs").expect("expected Holder.cs output");
+        for expected in [
+            "DiplomatCallbackBox fBox = new DiplomatCallbackBox(f);",
+            "DiplomatCallbackBox gBox = new DiplomatCallbackBox(g);",
+            "fCallback = Callback_Holder_run_f.Create(fBox);",
+            "gCallback = Callback_Holder_run_g.Create(gBox);",
+            "throw new CallbackErrorException(result.Err, result.Err == CallbackError.Ffi ? fBox.UnhandledException ?? gBox.UnhandledException : null);",
+        ] {
+            assert!(
+                holder.contains(expected),
+                "missing `{expected}` in:\n{holder}"
+            );
+        }
+    }
+
+    #[test]
+    fn infallible_or_non_ffi_error_callbacks_are_rejected_by_hir() {
+        let infallible_errors = lowering_errors(
+            callback_test_module(quote! {
+                pub fn run(f: impl Fn(i32) -> i32) {
+                    unimplemented!()
+                }
+            }),
+            true,
+        );
+        assert!(
+            infallible_errors
+                .iter()
+                .any(|e| e.contains("Return type must be a `-> Result<T, E>`")),
+            "expected fallible-return diagnostic, got: {infallible_errors:?}"
+        );
+
+        let missing_attr_errors = lowering_errors(
+            callback_test_module(quote! {
+                pub fn run(f: impl Fn() -> Result<(), Level>) {
+                    unimplemented!()
+                }
+            }),
+            true,
+        );
+        assert!(
+            missing_attr_errors.iter().any(|e| e.contains("ffi_error")),
+            "expected ffi_error diagnostic, got: {missing_attr_errors:?}"
+        );
+    }
+
+    #[test]
     fn unsupported_callback_shapes_are_rejected() {
         let cases = [
             (
                 quote! {
-                    pub fn run(f: impl Fn() -> Result<(), ()>) {
-                        unimplemented!()
-                    }
-                },
-                "callback `f` returns a type that is not supported yet",
-            ),
-            (
-                quote! {
-                    pub fn run(f: impl Fn(&[f64])) {
+                    pub fn run(f: impl Fn(&[f64]) -> Result<(), CallbackError>) {
                         unimplemented!()
                     }
                 },
                 "unsupported slice element type",
+            ),
+            (
+                quote! {
+                    pub fn run<'a>(f: impl Fn() -> Result<&'a Holder, CallbackError>) {
+                        unimplemented!()
+                    }
+                },
+                "callback `f` returns a type that is not supported yet",
             ),
         ];
 

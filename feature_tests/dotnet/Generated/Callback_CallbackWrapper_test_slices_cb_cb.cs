@@ -12,8 +12,7 @@ namespace Somelib.Diplomat;
 internal static class Callback_CallbackWrapper_test_slices_cb_cb
 {
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    [return: MarshalAs(UnmanagedType.U1)]
-    private delegate bool Run(IntPtr data, DiplomatSliceU8 arg0, DiplomatSliceU16 arg1, DiplomatSliceU32 arg2, DiplomatSliceU8 arg3, DiplomatSliceU8 arg4, DiplomatSliceU16 arg5);
+    private delegate Raw.DiplomatResultBoolFFIError Run(IntPtr data, DiplomatSliceU8 arg0, DiplomatSliceU16 arg1, DiplomatSliceU32 arg2, DiplomatSliceU8 arg3, DiplomatSliceU8 arg4, DiplomatSliceU16 arg5);
 
     // Rust calls through this pointer for as long as it holds a callback, so
     // the delegate behind it has to stay alive for the whole process.
@@ -25,20 +24,31 @@ internal static class Callback_CallbackWrapper_test_slices_cb_cb
         return DiplomatCallback.Create(callback, s_runPointer);
     }
 
+    internal static DiplomatCallback Create(DiplomatCallbackBox box)
+    {
+        return DiplomatCallback.Create(box, s_runPointer);
+    }
+
 #if __IOS__
     [MonoPInvokeCallback(typeof(Run))]
 #endif
-    [return: MarshalAs(UnmanagedType.U1)]
-    private static bool Invoke(IntPtr data, DiplomatSliceU8 arg0, DiplomatSliceU16 arg1, DiplomatSliceU32 arg2, DiplomatSliceU8 arg3, DiplomatSliceU8 arg4, DiplomatSliceU16 arg5)
+    private static Raw.DiplomatResultBoolFFIError Invoke(IntPtr data, DiplomatSliceU8 arg0, DiplomatSliceU16 arg1, DiplomatSliceU32 arg2, DiplomatSliceU8 arg3, DiplomatSliceU8 arg4, DiplomatSliceU16 arg5)
     {
+        DiplomatCallbackBox box = (DiplomatCallbackBox)GCHandle.FromIntPtr(data).Target!;
+        box.UnhandledException = null;
         try
         {
-            return ((Func<byte[], ushort[], uint[], string, byte[], string, bool>)GCHandle.FromIntPtr(data).Target!)(DiplomatCallback.CopyU8(arg0), DiplomatCallback.CopyU16(arg1), DiplomatCallback.CopyU32(arg2), DiplomatCallback.CopyUtf8(arg3), DiplomatCallback.CopyU8(arg4), DiplomatCallback.CopyUtf16(arg5));
+            bool result = ((Func<byte[], ushort[], uint[], string, byte[], string, bool>)box.Callback)(DiplomatCallback.CopyU8(arg0), DiplomatCallback.CopyU16(arg1), DiplomatCallback.CopyU32(arg2), DiplomatCallback.CopyUtf8(arg3), DiplomatCallback.CopyU8(arg4), DiplomatCallback.CopyUtf16(arg5));
+            return Raw.DiplomatResultBoolFFIError.FromOk(result);
+        }
+        catch (FFIErrorException exception)
+        {
+            return Raw.DiplomatResultBoolFFIError.FromErr(exception.Inner);
         }
         catch (Exception exception)
         {
-            DiplomatCallback.FailFast(exception);
-            throw;
+            box.UnhandledException = exception;
+            return Raw.DiplomatResultBoolFFIError.FromErr(FFIError.Ffi);
         }
     }
 }

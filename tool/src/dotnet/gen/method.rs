@@ -407,6 +407,14 @@ impl DotnetReturnType {
         }
     }
 
+    pub(super) fn write_union_field(&self, expr: &str) -> String {
+        if self.is_bool() {
+            format!("{expr} ? (byte)1 : (byte)0")
+        } else {
+            expr.to_string()
+        }
+    }
+
     /// PascalCase token for embedding in generated *type names* (result /
     /// option helper structs). Distinct from [`Display`], which renders the
     /// C# type and spells `Unit` / `Write` as the lowercase keyword `void` —
@@ -595,6 +603,25 @@ struct InputLowering {
     /// `Some` for a `ReadOnlyMemory` param the output borrows — pin statements
     /// and the keep-alive edge both derive from it.
     borrowed_slice_pin: Option<SlicePin>,
+
+    /// `Some` for a callback parameter. Carries the names needed to build a
+    /// `DiplomatCallbackBox` (when the method can propagate an `ffi_error`
+    /// back to C#) and a rollback guard when a method takes multiple callbacks.
+    callback_binding: Option<CallbackParam>,
+}
+
+#[derive(Debug, Clone)]
+struct CallbackParam {
+    local_name: String,
+    box_base: String,
+    arg_name: String,
+    callback_name: String,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct CallbackBinding {
+    pub(super) local_name: String,
+    pub(super) create_expr: String,
 }
 
 #[derive(Debug, Clone)]
@@ -730,6 +757,19 @@ pub(super) struct DotnetInputs {
     pub(super) keep_alive_targets: Vec<String>,
     /// Pinned borrowed-slice params, in declaration order.
     pub(super) borrowed_slice_pins: Vec<SlicePin>,
+    /// `DiplomatCallbackBox` declarations for methods that can propagate a
+    /// callback's unexpected exception back through an `ffi_error` return.
+    pub(super) callback_box_statements: Vec<String>,
+    /// Local names of those boxes, in parameter order.
+    pub(super) callback_box_locals: Vec<String>,
+    /// Guarded callback bindings (populated when a method takes >1 callback).
+    pub(super) callback_bindings: Vec<CallbackBinding>,
+}
+
+impl DotnetInputs {
+    pub(super) fn has_guarded_callbacks(&self) -> bool {
+        self.callback_bindings.len() > 1
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1176,7 +1216,23 @@ impl MethodInfo<'_> {
             .error_info
             .as_ref()
             .expect("error_throw_statement called on a non-fallible method");
-        info.throw_statement_with_edges("result.Err", &self.error_keep_alive_sources)
+        let callback_exception_expr = if self.inputs.callback_box_locals.is_empty() {
+            None
+        } else {
+            Some(
+                self.inputs
+                    .callback_box_locals
+                    .iter()
+                    .map(|name| format!("{name}.UnhandledException"))
+                    .collect::<Vec<_>>()
+                    .join(" ?? "),
+            )
+        };
+        info.throw_statement_with_edges(
+            "result.Err",
+            &self.error_keep_alive_sources,
+            callback_exception_expr.as_deref(),
+        )
     }
 }
 
@@ -1285,7 +1341,11 @@ impl<'ctx, 'tcx> ItemGenContext<'ctx, 'tcx> {
             .collect();
         let stored_inputs = self.stored_borrow_inputs(method, &param_names);
 
-        let mut inputs = self.lower_inputs(method_context, param_borrows)?;
+        let capture_callback_exceptions = error_info
+            .as_ref()
+            .is_some_and(|info| info.error.ffi_error_variant().is_some());
+        let mut inputs =
+            self.lower_inputs(method_context, param_borrows, capture_callback_exceptions)?;
 
         // A null result would return before any wrapper is built, leaving the
         // pinned buffer with no owner to unpin it.
@@ -2361,6 +2421,7 @@ impl<'ctx, 'tcx> ItemGenContext<'ctx, 'tcx> {
         &self,
         method_context: StructMethodContext<'tcx>,
         param_borrows: Vec<(ParamNames, ParamBorrowInfo<'tcx>)>,
+        capture_callback_exceptions: bool,
     ) -> Option<DotnetInputs> {
         let method = method_context.method();
         let mut used_local_names = param_borrows
@@ -2393,10 +2454,19 @@ impl<'ctx, 'tcx> ItemGenContext<'ctx, 'tcx> {
         let mut setter_value = None;
         let mut keep_alive_targets = Vec::new();
         let mut borrowed_slice_pins = Vec::new();
+        let mut callback_box_statements = Vec::new();
+        let mut callback_box_locals = Vec::new();
+        let mut callback_bindings = Vec::new();
+
+        let multi_callback = param_lowerings
+            .iter()
+            .filter(|p| p.callback_binding.is_some())
+            .count()
+            > 1;
 
         if let Some(s) = &self_lowering {
             raw_params.push(s.raw_param.as_str());
-            call_args.push(s.raw_call_arg.as_str());
+            call_args.push(s.raw_call_arg.clone());
             if let Some(target) = &s.keep_alive_target {
                 keep_alive_targets.push(target.clone());
             }
@@ -2416,7 +2486,33 @@ impl<'ctx, 'tcx> ItemGenContext<'ctx, 'tcx> {
         for p in &param_lowerings {
             raw_params.push(p.raw_param.as_str());
             idiomatic_params.push(p.idiomatic_param.as_str());
-            call_args.push(p.raw_call_arg.as_str());
+            if let Some(binding) = &p.callback_binding {
+                let create_expr = if capture_callback_exceptions {
+                    let box_local = Self::unique_local_name(
+                        &mut used_local_names,
+                        format!("{}Box", binding.box_base),
+                    );
+                    callback_box_statements.push(format!(
+                        "DiplomatCallbackBox {box_local} = new DiplomatCallbackBox({});",
+                        binding.arg_name
+                    ));
+                    callback_box_locals.push(box_local.clone());
+                    format!("{}.Create({box_local})", binding.callback_name)
+                } else {
+                    format!("{}.Create({})", binding.callback_name, binding.arg_name)
+                };
+                if multi_callback {
+                    call_args.push(binding.local_name.clone());
+                    callback_bindings.push(CallbackBinding {
+                        local_name: binding.local_name.clone(),
+                        create_expr,
+                    });
+                } else {
+                    call_args.push(create_expr);
+                }
+            } else {
+                call_args.push(p.raw_call_arg.clone());
+            }
             // HIR guarantees a setter takes exactly one parameter, so the first
             // one is the value being assigned.
             if method_context.is_setter() && setter_value.is_none() {
@@ -2473,6 +2569,9 @@ impl<'ctx, 'tcx> ItemGenContext<'ctx, 'tcx> {
             setter_value,
             keep_alive_targets,
             borrowed_slice_pins,
+            callback_box_statements,
+            callback_box_locals,
+            callback_bindings,
         })
     }
 
@@ -2731,7 +2830,9 @@ impl<'ctx, 'tcx> ItemGenContext<'ctx, 'tcx> {
                     return None;
                 }
             },
-            hir::Type::Callback(callback) => self.lower_callback_input(input_context, callback)?,
+            hir::Type::Callback(callback) => {
+                self.lower_callback_input(input_context, callback, used_local_names)?
+            }
             hir::Type::Enum(enum_path) => {
                 // Enums cross the FFI boundary by value as their underlying
                 // integer discriminant. The raw extern and the idiomatic
@@ -2872,6 +2973,7 @@ impl<'ctx, 'tcx> ItemGenContext<'ctx, 'tcx> {
                                 )),
                                 keep_alive_target: None,
                                 borrowed_slice_pin: None,
+                                callback_binding: None,
                             }
                         }
                         hir::StringEncoding::UnvalidatedUtf16 => {
@@ -3061,26 +3163,42 @@ impl<'ctx, 'tcx> ItemGenContext<'ctx, 'tcx> {
         &self,
         ty: &hir::Type<hir::InputOnly>,
         arg_name: &str,
-    ) -> Option<CallbackValue> {
+    ) -> Option<(CallbackValue, DotnetReturnType)> {
         match ty {
-            hir::Type::Primitive(p) => Some(CallbackValue::Primitive(self.lower_primitive(p)?)),
-            hir::Type::Enum(path) => Some(CallbackValue::Enum(self.enum_name(path))),
+            hir::Type::Primitive(p) => {
+                let primitive = self.lower_primitive(p)?;
+                Some((
+                    CallbackValue::Primitive(primitive),
+                    DotnetReturnType::Primitive(primitive),
+                ))
+            }
+            hir::Type::Enum(path) => {
+                let name = self.enum_name(path);
+                Some((
+                    CallbackValue::Enum(name.clone()),
+                    DotnetReturnType::Enum(name),
+                ))
+            }
             hir::Type::Struct(path) => {
-                let name = self.struct_name(path);
                 if path.resolve(self.tcx).fields.is_empty() {
+                    let name = self.struct_name(path);
                     self.errors.push_error(format!(
                         "[.NET backend] callback `{arg_name}` cannot return zero-sized struct \
                          `{name}` by value"
                     ));
                     return None;
                 }
-                Some(CallbackValue::Struct(name))
+                let name = self.struct_name(path);
+                Some((
+                    CallbackValue::Struct(name.clone()),
+                    DotnetReturnType::Struct(name),
+                ))
             }
             other => {
                 self.errors.push_error(format!(
                     "[.NET backend] callback `{arg_name}` returns a type that is not supported \
-                     yet; a callback can return nothing, a primitive, an enum, or a \
-                     non-zero-sized struct. Found: {other:?}"
+                     yet; a callback can return `Result<T, E>` where `T` is `()`, a primitive, an \
+                     enum, or a non-zero-sized struct. Found: {other:?}"
                 ));
                 None
             }
@@ -3091,24 +3209,61 @@ impl<'ctx, 'tcx> ItemGenContext<'ctx, 'tcx> {
         &self,
         input_context: MethodInputContext<'tcx>,
         callback: &hir::Callback,
+        used_local_names: &mut BTreeSet<String>,
     ) -> Option<InputLowering> {
         let arg_name = input_context.local_name();
         let raw_name = input_context.raw_name();
 
-        let ok = match &*callback.output {
-            hir::ReturnType::Infallible(hir::SuccessType::Unit) => None,
-            hir::ReturnType::Infallible(hir::SuccessType::OutType(ty)) => {
-                Some(self.lower_callback_value(ty, arg_name)?)
+        let (ok, ok_ret_ty, err_enum_path) = match &*callback.output {
+            hir::ReturnType::Fallible(ok_ty, Some(hir::Type::Enum(err_enum))) => {
+                let (ok, ok_ret_ty) = match ok_ty {
+                    hir::SuccessType::Unit => (None, DotnetReturnType::Unit),
+                    hir::SuccessType::OutType(ty) => {
+                        let (value, ret_ty) = self.lower_callback_value(ty, arg_name)?;
+                        (Some(value), ret_ty)
+                    }
+                    other => {
+                        self.errors.push_error(format!(
+                            "[.NET backend] callback `{arg_name}` returns an unsupported `Result` \
+                             success type: {other:?}"
+                        ));
+                        return None;
+                    }
+                };
+                (ok, ok_ret_ty, err_enum)
             }
             other => {
                 self.errors.push_error(format!(
-                    "[.NET backend] callback `{arg_name}` returns a type that is not supported \
-                     yet; a callback can return nothing, a primitive, an enum, or a \
-                     non-zero-sized struct. Found: {other:?}"
+                    "[.NET backend] callback `{arg_name}` must return `Result<T, E>` where `E` is \
+                     an enum with a `#[diplomat::attr(*, ffi_error)]` variant. Found: {other:?}"
                 ));
                 return None;
             }
         };
+
+        let error_type = DotnetErrorType::enum_error(err_enum_path, self);
+        let Some((error_enum_type, ffi_error_variant)) = error_type
+            .ffi_error_variant()
+            .map(|(e, v)| (e.to_string(), v.to_string()))
+        else {
+            self.errors.push_error(format!(
+                "[.NET backend] callback `{arg_name}` error enum `{error_type}` must mark one \
+                 variant with `#[diplomat::attr(*, ffi_error)]`"
+            ));
+            return None;
+        };
+        let exception_name = error_type.exception_name(self.exception_trim_suffix);
+        let result = DotnetResult::new(
+            self.namespace.to_string(),
+            ok_ret_ty,
+            error_type,
+            exception_name.clone(),
+        );
+        let raw_result_type = result.result_struct_name.to_string();
+        self.result_struct_registry
+            .borrow_mut()
+            .insert(result.key(), result);
+        let delegate_return_type = ok.as_ref().map(CallbackValue::managed_type);
 
         // `Func` and `Action` stop at 16 parameters.
         if callback.params.len() > 16 {
@@ -3124,61 +3279,93 @@ impl<'ctx, 'tcx> ItemGenContext<'ctx, 'tcx> {
         let mut params = Vec::new();
         for (index, param) in callback.params.iter().enumerate() {
             let name = format!("arg{index}");
-            let mut scoped_borrow = None;
-            let mut owned_opaque = None;
-            let (delegate_arg, raw_decl, managed_expr) = match &param.ty {
-                hir::Type::Primitive(p) => {
-                    let primitive = self.lower_primitive(p)?;
-                    let raw_decl = if primitive.is_bool() {
-                        format!("[MarshalAs(UnmanagedType.U1)] bool {name}")
-                    } else {
-                        format!("{primitive} {name}")
-                    };
-                    (primitive.to_string(), raw_decl, name)
-                }
-                hir::Type::Enum(path) => {
-                    let ty = self.enum_name(path);
-                    let raw_decl = format!("{ty} {name}");
-                    (ty, raw_decl, name)
-                }
-                hir::Type::Struct(path) => {
-                    let is_zst = match path.resolve(self.tcx) {
-                        hir::ReturnableStructDef::Struct(def) => def.fields.is_empty(),
-                        hir::ReturnableStructDef::OutStruct(def) => def.fields.is_empty(),
-                        _ => false,
-                    };
-                    let ty = self.returnable_struct_name(path)?;
-                    if is_zst {
-                        self.errors.push_error(format!(
-                            "[.NET backend] callback `{arg_name}` cannot take zero-sized \
-                             struct `{ty}` by value"
-                        ));
-                        return None;
+            let (delegate_arg, raw_decl, managed_expr, needs_unsafe, scoped_borrow, owned_opaque) =
+                match &param.ty {
+                    hir::Type::Primitive(p) => {
+                        let primitive = self.lower_primitive(p)?;
+                        let raw_decl = if primitive.is_bool() {
+                            format!("[MarshalAs(UnmanagedType.U1)] bool {name}")
+                        } else {
+                            format!("{primitive} {name}")
+                        };
+                        (primitive.to_string(), raw_decl, name, false, None, None)
                     }
-                    let raw_decl = format!("Raw.{ty} {name}");
-                    let managed_expr = format!("{ty}.FromFFI({name})");
-                    (ty, raw_decl, managed_expr)
-                }
-                hir::Type::Slice(slice) => {
-                    let (managed, raw, copy) = match slice {
-                        hir::Slice::Str(_, hir::StringEncoding::Utf8) => {
-                            ("string", "DiplomatSliceU8", "CopyUtf8")
+                    hir::Type::Enum(path) => {
+                        let ty = self.enum_name(path);
+                        let raw_decl = format!("{ty} {name}");
+                        (ty, raw_decl, name, false, None, None)
+                    }
+                    hir::Type::Struct(path) => {
+                        let is_zst = match path.resolve(self.tcx) {
+                            hir::ReturnableStructDef::Struct(def) => def.fields.is_empty(),
+                            hir::ReturnableStructDef::OutStruct(def) => def.fields.is_empty(),
+                            _ => false,
+                        };
+                        let ty = self.returnable_struct_name(path)?;
+                        if is_zst {
+                            self.errors.push_error(format!(
+                                "[.NET backend] callback `{arg_name}` cannot take zero-sized \
+                                 struct `{ty}` by value"
+                            ));
+                            return None;
                         }
-                        hir::Slice::Str(_, hir::StringEncoding::UnvalidatedUtf8) => {
-                            ("byte[]", "DiplomatSliceU8", "CopyU8")
-                        }
-                        hir::Slice::Str(_, hir::StringEncoding::UnvalidatedUtf16) => {
-                            ("string", "DiplomatSliceU16", "CopyUtf16")
-                        }
+                        let raw_decl = format!("Raw.{ty} {name}");
+                        let managed_expr = format!("{ty}.FromFFI({name})");
+                        (ty, raw_decl, managed_expr, false, None, None)
+                    }
+                    hir::Type::Slice(slice) => match slice {
+                        hir::Slice::Str(_, hir::StringEncoding::Utf8) => (
+                            "string".to_string(),
+                            format!("DiplomatSliceU8 {name}"),
+                            format!("DiplomatCallback.CopyUtf8({name})"),
+                            false,
+                            None,
+                            None,
+                        ),
+                        hir::Slice::Str(_, hir::StringEncoding::UnvalidatedUtf8) => (
+                            "byte[]".to_string(),
+                            format!("DiplomatSliceU8 {name}"),
+                            format!("DiplomatCallback.CopyU8({name})"),
+                            false,
+                            None,
+                            None,
+                        ),
+                        hir::Slice::Str(_, hir::StringEncoding::UnvalidatedUtf16) => (
+                            "string".to_string(),
+                            format!("DiplomatSliceU16 {name}"),
+                            format!("DiplomatCallback.CopyUtf16({name})"),
+                            false,
+                            None,
+                            None,
+                        ),
                         hir::Slice::Primitive(MaybeOwn::Borrow(borrow), prim)
                             if borrow.mutability == hir::Mutability::Immutable =>
                         {
                             match self.lower_primitive(prim)? {
-                                DotnetPrimitives::Byte => ("byte[]", "DiplomatSliceU8", "CopyU8"),
-                                DotnetPrimitives::UShort => {
-                                    ("ushort[]", "DiplomatSliceU16", "CopyU16")
-                                }
-                                DotnetPrimitives::UInt => ("uint[]", "DiplomatSliceU32", "CopyU32"),
+                                DotnetPrimitives::Byte => (
+                                    "byte[]".to_string(),
+                                    format!("DiplomatSliceU8 {name}"),
+                                    format!("DiplomatCallback.CopyU8({name})"),
+                                    false,
+                                    None,
+                                    None,
+                                ),
+                                DotnetPrimitives::UShort => (
+                                    "ushort[]".to_string(),
+                                    format!("DiplomatSliceU16 {name}"),
+                                    format!("DiplomatCallback.CopyU16({name})"),
+                                    false,
+                                    None,
+                                    None,
+                                ),
+                                DotnetPrimitives::UInt => (
+                                    "uint[]".to_string(),
+                                    format!("DiplomatSliceU32 {name}"),
+                                    format!("DiplomatCallback.CopyU32({name})"),
+                                    false,
+                                    None,
+                                    None,
+                                ),
                                 other => {
                                     self.errors.push_error(format!(
                                         "[.NET backend] callback `{arg_name}` takes an \
@@ -3196,75 +3383,78 @@ impl<'ctx, 'tcx> ItemGenContext<'ctx, 'tcx> {
                             ));
                             return None;
                         }
-                    };
-                    (
-                        managed.to_string(),
-                        format!("{raw} {name}"),
-                        format!("DiplomatCallback.{copy}({name})"),
-                    )
-                }
-                hir::Type::Opaque(path) => {
-                    let ty = self.opaque_name(path);
-                    let raw_decl = format!("Raw.{ty}* {name}");
-                    let is_optional = path.is_optional();
-                    let delegate_arg = if is_optional {
-                        format!("{ty}?")
-                    } else {
-                        ty.clone()
-                    };
-                    let managed_var = format!("managedArg{index}");
-                    if path.is_owned() {
-                        owned_opaque = Some(OwnedOpaqueParam {
-                            wrapper_type: ty,
-                            managed_var: managed_var.clone(),
-                            raw_var: format!("rawArg{index}"),
-                            raw_name: name,
-                            is_optional,
-                        });
-                    } else {
-                        if !path.resolve(self.tcx).attrs.manually_disposable {
-                            self.errors.push_error(format!(
-                                "[.NET backend] callback `{arg_name}` takes borrowed opaque \
-                                 `{ty}`, which is disposed when the callback returns; mark \
-                                 `{ty}` `#[diplomat::attr(dotnet, manually_disposable)]` so \
-                                 it cannot hand out retained borrows that outlive the callback"
-                            ));
-                            return None;
-                        }
-                        let wrapper_kind = match path.owner.mutability() {
-                            hir::Mutability::Immutable => "WrapperKind.SharedView",
-                            hir::Mutability::Mutable => "WrapperKind.ExclusiveView",
+                    },
+                    hir::Type::Opaque(path) => {
+                        let ty = self.opaque_name(path);
+                        let raw_decl = format!("Raw.{ty}* {name}");
+                        let is_optional = path.is_optional();
+                        let delegate_arg = if is_optional {
+                            format!("{ty}?")
+                        } else {
+                            ty.clone()
                         };
-                        scoped_borrow = Some(ScopedOpaqueBorrow {
-                            wrapper_type: ty,
-                            managed_var: managed_var.clone(),
-                            handle_var: format!("arg{index}Handle"),
-                            raw_name: name,
-                            wrapper_kind,
-                            is_optional,
-                        });
+                        let managed_var = format!("managedArg{index}");
+                        if path.is_owned() {
+                            let owned = OwnedOpaqueParam {
+                                wrapper_type: ty,
+                                managed_var: managed_var.clone(),
+                                raw_var: format!("rawArg{index}"),
+                                raw_name: name,
+                                is_optional,
+                            };
+                            (delegate_arg, raw_decl, managed_var, true, None, Some(owned))
+                        } else {
+                            if !path.resolve(self.tcx).attrs.manually_disposable {
+                                self.errors.push_error(format!(
+                                    "[.NET backend] callback `{arg_name}` takes borrowed opaque \
+                                     `{ty}`, which is disposed when the callback returns; mark \
+                                     `{ty}` `#[diplomat::attr(dotnet, manually_disposable)]` so \
+                                     it cannot hand out retained borrows that outlive the callback"
+                                ));
+                                return None;
+                            }
+                            let wrapper_kind = match path.owner.mutability() {
+                                hir::Mutability::Immutable => "WrapperKind.SharedView",
+                                hir::Mutability::Mutable => "WrapperKind.ExclusiveView",
+                            };
+                            let handle_var = format!("arg{index}Handle");
+                            let borrow = ScopedOpaqueBorrow {
+                                wrapper_type: ty,
+                                managed_var: managed_var.clone(),
+                                handle_var,
+                                raw_name: name,
+                                wrapper_kind,
+                                is_optional,
+                            };
+                            (
+                                delegate_arg,
+                                raw_decl,
+                                managed_var,
+                                true,
+                                Some(borrow),
+                                None,
+                            )
+                        }
                     }
-                    (delegate_arg, raw_decl, managed_var)
-                }
-                other => {
-                    self.errors.push_error(format!(
-                        "[.NET backend] callback `{arg_name}` takes a parameter type that is \
-                         not supported yet. Found: {other:?}"
-                    ));
-                    return None;
-                }
-            };
+                    other => {
+                        self.errors.push_error(format!(
+                            "[.NET backend] callback `{arg_name}` takes a parameter type that is \
+                             not supported yet. Found: {other:?}"
+                        ));
+                        return None;
+                    }
+                };
             delegate_args.push(delegate_arg);
             params.push(DotnetCallbackParam {
                 raw_decl,
                 managed_expr,
-                needs_unsafe: scoped_borrow.is_some() || owned_opaque.is_some(),
+                needs_unsafe,
                 scoped_borrow,
                 owned_opaque,
             });
         }
 
-        let delegate_type = match ok.as_ref().map(CallbackValue::managed_type) {
+        let delegate_type = match delegate_return_type {
             None if delegate_args.is_empty() => "Action".to_string(),
             None => format!("Action<{}>", delegate_args.join(", ")),
             Some(ret) => {
@@ -3284,17 +3474,29 @@ impl<'ctx, 'tcx> ItemGenContext<'ctx, 'tcx> {
                 name: callback_name.clone(),
                 delegate_type: delegate_type.clone(),
                 ok,
+                raw_result_type,
+                exception_name,
+                error_enum_type,
+                ffi_error_variant,
                 params,
             },
         );
 
+        let box_base = input_context.local_base().to_string();
+        let local_name = Self::unique_local_name(used_local_names, format!("{box_base}Callback"));
+
         Some(InputLowering {
             raw_param: format!("DiplomatCallback {raw_name}"),
             idiomatic_param: format!("{delegate_type} {arg_name}"),
-            raw_call_arg: format!("{callback_name}.Create({arg_name})"),
             validation_statement: Some(format!(
                 "if ({arg_name} == null) throw new ArgumentNullException(nameof({arg_name}));"
             )),
+            callback_binding: Some(CallbackParam {
+                local_name,
+                box_base,
+                arg_name: arg_name.to_string(),
+                callback_name,
+            }),
             // No `accessor_value`: a delegate has no property marshal, so a
             // setter taking a callback is refused rather than given one.
             ..Default::default()

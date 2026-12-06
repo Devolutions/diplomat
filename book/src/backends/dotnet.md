@@ -227,10 +227,16 @@ parameters aren't supported yet.
 ## Callbacks
 
 An `impl Fn` or `impl FnMut` parameter becomes a delegate: `Action<...>` when the callback
-returns nothing, `Func<..., TResult>` otherwise.
+returns `Result<(), E>`, `Func<..., T>` when it returns `Result<T, E>`.
 
 ```rust
-pub fn new(func: impl Fn(i32) -> i32 + 'static) -> Box<CallbackHolder> { ... }
+pub enum CallbackError {
+    #[diplomat::attr(auto, ffi_error)]
+    Ffi,
+    User,
+}
+
+pub fn new(func: impl Fn(i32) -> Result<i32, CallbackError> + 'static) -> Box<CallbackHolder> { ... }
 pub fn call(&self, a: i32) -> i32 { ... }
 ```
 
@@ -238,6 +244,17 @@ pub fn call(&self, a: i32) -> i32 { ... }
 CallbackHolder holder = CallbackHolder.New(v => v + 1);
 int four = holder.Call(3);
 ```
+
+This backend enables `callback_returns_must_be_fallible`: every callback must return
+`Result<T, E>`, where `E` is an enum with one variant marked `#[diplomat::attr(auto, ffi_error)]`.
+A managed exception cannot unwind across an `extern "C"` boundary into Rust, so:
+
+* Returning normally sends `Ok`.
+* Throwing the generated `{E}Exception` sends `Err(ex.Inner)`.
+* Throwing any other exception stores it on that callback's own wrapper box and sends
+  `Err(E.{FfiVariant})` back to Rust instead of terminating the process. When the enclosing
+  C# method propagates that `Err` back, the thrown `{E}Exception` attaches the box's exception
+  as `InnerException` without any thread-local state.
 
 A callback can take primitives, enums, structs, strings (`&str`, `&DiplomatUnvalidatedUtf8`,
 `&DiplomatUnvalidatedUtf16`), immutable primitive slices (`&[u8]`, `&[u16]`, `&[u32]`), and
@@ -247,24 +264,23 @@ slices are copied into managed values before the delegate runs. A borrowed opaqu
 the callback returns and is bound to the thread that invoked the callback (using it from
 another thread throws `InvalidOperationException`), so `T` must be marked
 `#[diplomat::attr(dotnet, manually_disposable)]`; that ensures `T` cannot hand out retained
-borrows that outlive the callback. A callback can return nothing, a primitive, an enum or a
-struct. `Result` returns are not supported yet. Other shapes are rejected during generation,
-so disable them with `#[diplomat::attr(dotnet, disable)]`.
+borrows that outlive the callback. The `Ok` type of
+the callback's `Result` can be `()`, a primitive, an enum, or a non-zero-sized struct. Other
+shapes are rejected during generation, so disable them with `#[diplomat::attr(dotnet, disable)]`.
 
 The delegate stays alive for as long as Rust holds the callback, and is released when Rust
 drops it: at the end of the call for a plain `impl Fn`, or when the Rust value that stored a
-`'static` callback is destroyed. Two things follow from that:
+`'static` callback is destroyed. Note two things:
 
 * A stored delegate that captures the wrapper of the value storing it keeps that wrapper
   alive forever, because the delegate is only released by the wrapper's own cleanup. Don't
   capture the holder in its own callback.
-* A callback must not throw. An exception cannot pass through the Rust code that called the
-  delegate, so the generated code ends the process with `Environment.FailFast`.
-
-Rust runs a callback on the thread that is making the native call, while that call is still
-in progress. The borrow rules above still apply inside it: a callback that calls back into a
-value that is in the middle of a `&mut self` call gets the same `InvalidOperationException`
-as any other overlapping mutation, which then ends the process.
+* Rust runs a callback synchronously while the native call is in progress (or on a Rust-owned
+  thread for a stored callback). Passing an `async void` delegate (such as `async () => await ...`)
+  to an `Action` callback is rejected with `ArgumentException` before entering Rust. The borrow
+  rules above still apply inside a callback: re-entering a value in the middle of a `&mut self`
+  call throws `InvalidOperationException`, which is caught and returned to Rust as the `ffi_error`
+  variant rather than crashing the process.
 
 ## Examples
 The best way to learn to use the .NET backend is to first understand Diplomat generally

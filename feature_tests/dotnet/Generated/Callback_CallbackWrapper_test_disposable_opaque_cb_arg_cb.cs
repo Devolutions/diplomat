@@ -12,7 +12,7 @@ namespace Somelib.Diplomat;
 internal static unsafe class Callback_CallbackWrapper_test_disposable_opaque_cb_arg_cb
 {
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void Run(IntPtr data, Raw.CallbackBuffer* arg0);
+    private delegate Raw.DiplomatResultVoidFFIError Run(IntPtr data, Raw.CallbackBuffer* arg0);
 
     // Rust calls through this pointer for as long as it holds a callback, so
     // the delegate behind it has to stay alive for the whole process.
@@ -24,11 +24,18 @@ internal static unsafe class Callback_CallbackWrapper_test_disposable_opaque_cb_
         return DiplomatCallback.Create(callback, s_runPointer);
     }
 
+    internal static DiplomatCallback Create(DiplomatCallbackBox box)
+    {
+        return DiplomatCallback.Create(box, s_runPointer);
+    }
+
 #if __IOS__
     [MonoPInvokeCallback(typeof(Run))]
 #endif
-    private static void Invoke(IntPtr data, Raw.CallbackBuffer* arg0)
+    private static Raw.DiplomatResultVoidFFIError Invoke(IntPtr data, Raw.CallbackBuffer* arg0)
     {
+        DiplomatCallbackBox box = (DiplomatCallbackBox)GCHandle.FromIntPtr(data).Target!;
+        box.UnhandledException = null;
         try
         {
             RustHandle<Raw.CallbackBuffer>? arg0Handle = null;
@@ -36,17 +43,22 @@ internal static unsafe class Callback_CallbackWrapper_test_disposable_opaque_cb_
             {
                 CallbackBuffer managedArg0 = new CallbackBuffer(arg0, WrapperKind.ExclusiveView, new NonSendGuard());
                 arg0Handle = managedArg0._diplomatHandle;
-                ((Action<CallbackBuffer>)GCHandle.FromIntPtr(data).Target!)(managedArg0);
+                ((Action<CallbackBuffer>)box.Callback)(managedArg0);
+                return Raw.DiplomatResultVoidFFIError.FromOk();
             }
             finally
             {
                 arg0Handle?.ReleaseWrapper();
             }
         }
+        catch (FFIErrorException exception)
+        {
+            return Raw.DiplomatResultVoidFFIError.FromErr(exception.Inner);
+        }
         catch (Exception exception)
         {
-            DiplomatCallback.FailFast(exception);
-            throw;
+            box.UnhandledException = exception;
+            return Raw.DiplomatResultVoidFFIError.FromErr(FFIError.Ffi);
         }
     }
 }

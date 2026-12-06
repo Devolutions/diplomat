@@ -11,37 +11,45 @@ internal partial struct CallbackWrapper
 {
     public DiplomatBool CantBeEmpty;
 
-    [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_multi_arg_callback", CallingConvention = CallingConvention.Cdecl)]
-    internal static unsafe extern int TestMultiArgCallback(DiplomatCallback f, int x);
+    [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_multi_arg_callback_fallible", CallingConvention = CallingConvention.Cdecl)]
+    internal static unsafe extern int TestMultiArgCallbackFallible(DiplomatCallback f, int x);
 
-    [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_no_args", CallingConvention = CallingConvention.Cdecl)]
-    internal static unsafe extern int TestNoArgs(DiplomatCallback h);
+    [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_no_args_fallible", CallingConvention = CallingConvention.Cdecl)]
+    internal static unsafe extern int TestNoArgsFallible(DiplomatCallback h);
 
-    [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_cb_with_struct", CallingConvention = CallingConvention.Cdecl)]
-    internal static unsafe extern int TestCbWithStruct(DiplomatCallback f);
+    [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_cb_with_struct_fallible", CallingConvention = CallingConvention.Cdecl)]
+    internal static unsafe extern int TestCbWithStructFallible(DiplomatCallback f);
 
-    [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_multiple_cb_args", CallingConvention = CallingConvention.Cdecl)]
-    internal static unsafe extern int TestMultipleCbArgs(DiplomatCallback f, DiplomatCallback g);
+    [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_multiple_cb_args_fallible", CallingConvention = CallingConvention.Cdecl)]
+    internal static unsafe extern int TestMultipleCbArgsFallible(DiplomatCallback f, DiplomatCallback g);
 
-    [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_enum_and_struct_return_cb", CallingConvention = CallingConvention.Cdecl)]
-    internal static unsafe extern CallbackTestingStruct TestEnumAndStructReturnCb([MarshalAs(UnmanagedType.U1)] bool flag, DiplomatCallback cbEnum, DiplomatCallback cbStruct);
-
-    [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_slices_cb", CallingConvention = CallingConvention.Cdecl)]
-    [return: MarshalAs(UnmanagedType.U1)]
-    internal static unsafe extern bool TestSlicesCb([MarshalAs(UnmanagedType.U1)] bool empty, DiplomatCallback cb);
+    [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_str_cb_arg_fallible", CallingConvention = CallingConvention.Cdecl)]
+    internal static unsafe extern int TestStrCbArgFallible(DiplomatCallback f);
 
     [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_disposable_opaque_cb_arg", CallingConvention = CallingConvention.Cdecl)]
     internal static unsafe extern void TestDisposableOpaqueCbArg(DiplomatCallback cb, CallbackBuffer* a);
 
+    [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_slices_cb", CallingConvention = CallingConvention.Cdecl)]
+    internal static unsafe extern DiplomatResultBoolFFIError TestSlicesCb([MarshalAs(UnmanagedType.U1)] bool empty, DiplomatCallback cb);
+
+    [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_enum_and_struct_return_cb", CallingConvention = CallingConvention.Cdecl)]
+    internal static unsafe extern DiplomatResultCallbackTestingStructFFIError TestEnumAndStructReturnCb([MarshalAs(UnmanagedType.U1)] bool flag, DiplomatCallback cbEnum, DiplomatCallback cbStruct);
+
     [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_owned_opaque_cb", CallingConvention = CallingConvention.Cdecl)]
-    internal static unsafe extern void TestOwnedOpaqueCb([MarshalAs(UnmanagedType.U1)] bool includeOptional, DiplomatCallback cb);
+    internal static unsafe extern DiplomatResultVoidFFIError TestOwnedOpaqueCb([MarshalAs(UnmanagedType.U1)] bool includeOptional, DiplomatCallback cb);
 
     [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_shared_and_opt_opaque_cb", CallingConvention = CallingConvention.Cdecl)]
-    internal static unsafe extern void TestSharedAndOptOpaqueCb([MarshalAs(UnmanagedType.U1)] bool passSome, CallbackBuffer* a, DiplomatCallback cb);
+    internal static unsafe extern DiplomatResultVoidFFIError TestSharedAndOptOpaqueCb([MarshalAs(UnmanagedType.U1)] bool passSome, CallbackBuffer* a, DiplomatCallback cb);
 
-    [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_str_cb_arg", CallingConvention = CallingConvention.Cdecl)]
-    internal static unsafe extern int TestStrCbArg(DiplomatCallback f);
+    [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_mut_opaque_cb_fallible", CallingConvention = CallingConvention.Cdecl)]
+    internal static unsafe extern DiplomatResultVoidFFIError TestMutOpaqueCbFallible(CallbackBuffer* a, DiplomatCallback cb);
 
-    [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_slice_cb_arg", CallingConvention = CallingConvention.Cdecl)]
-    internal static unsafe extern void TestSliceCbArg(DiplomatSliceU8 arg, DiplomatCallback f);
+    [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_two_action_callbacks", CallingConvention = CallingConvention.Cdecl)]
+    internal static unsafe extern DiplomatResultVoidFFIError TestTwoActionCallbacks(DiplomatCallback f, DiplomatCallback g);
+
+    [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_ffi_error", CallingConvention = CallingConvention.Cdecl)]
+    internal static unsafe extern DiplomatResultVoidFFIError TestFfiError(DiplomatCallback t);
+
+    [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_ffi_error_as_ok", CallingConvention = CallingConvention.Cdecl)]
+    internal static unsafe extern FFIError TestFfiErrorAsOk(DiplomatCallback t);
 }

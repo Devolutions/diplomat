@@ -12,7 +12,7 @@ namespace Somelib.Diplomat;
 internal static unsafe class Callback_CallbackWrapper_test_shared_and_opt_opaque_cb_cb
 {
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void Run(IntPtr data, Raw.CallbackBuffer* arg0, Raw.CallbackBuffer* arg1);
+    private delegate Raw.DiplomatResultVoidFFIError Run(IntPtr data, Raw.CallbackBuffer* arg0, Raw.CallbackBuffer* arg1);
 
     // Rust calls through this pointer for as long as it holds a callback, so
     // the delegate behind it has to stay alive for the whole process.
@@ -24,11 +24,18 @@ internal static unsafe class Callback_CallbackWrapper_test_shared_and_opt_opaque
         return DiplomatCallback.Create(callback, s_runPointer);
     }
 
+    internal static DiplomatCallback Create(DiplomatCallbackBox box)
+    {
+        return DiplomatCallback.Create(box, s_runPointer);
+    }
+
 #if __IOS__
     [MonoPInvokeCallback(typeof(Run))]
 #endif
-    private static void Invoke(IntPtr data, Raw.CallbackBuffer* arg0, Raw.CallbackBuffer* arg1)
+    private static Raw.DiplomatResultVoidFFIError Invoke(IntPtr data, Raw.CallbackBuffer* arg0, Raw.CallbackBuffer* arg1)
     {
+        DiplomatCallbackBox box = (DiplomatCallbackBox)GCHandle.FromIntPtr(data).Target!;
+        box.UnhandledException = null;
         try
         {
             RustHandle<Raw.CallbackBuffer>? arg0Handle = null;
@@ -39,7 +46,8 @@ internal static unsafe class Callback_CallbackWrapper_test_shared_and_opt_opaque
                 arg0Handle = managedArg0._diplomatHandle;
                 CallbackBuffer? managedArg1 = arg1 == null ? null : new CallbackBuffer(arg1, WrapperKind.SharedView, new NonSendGuard());
                 arg1Handle = managedArg1?._diplomatHandle;
-                ((Action<CallbackBuffer, CallbackBuffer?>)GCHandle.FromIntPtr(data).Target!)(managedArg0, managedArg1);
+                ((Action<CallbackBuffer, CallbackBuffer?>)box.Callback)(managedArg0, managedArg1);
+                return Raw.DiplomatResultVoidFFIError.FromOk();
             }
             finally
             {
@@ -47,10 +55,14 @@ internal static unsafe class Callback_CallbackWrapper_test_shared_and_opt_opaque
                 arg0Handle?.ReleaseWrapper();
             }
         }
+        catch (FFIErrorException exception)
+        {
+            return Raw.DiplomatResultVoidFFIError.FromErr(exception.Inner);
+        }
         catch (Exception exception)
         {
-            DiplomatCallback.FailFast(exception);
-            throw;
+            box.UnhandledException = exception;
+            return Raw.DiplomatResultVoidFFIError.FromErr(FFIError.Ffi);
         }
     }
 }

@@ -12,7 +12,7 @@ namespace Somelib.Diplomat;
 internal static class Callback_CallbackWrapper_test_enum_and_struct_return_cb_cb_struct
 {
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate Raw.CallbackTestingStruct Run(IntPtr data, Raw.CallbackTestingStruct arg0);
+    private delegate Raw.DiplomatResultCallbackTestingStructFFIError Run(IntPtr data, Raw.CallbackTestingStruct arg0);
 
     // Rust calls through this pointer for as long as it holds a callback, so
     // the delegate behind it has to stay alive for the whole process.
@@ -24,19 +24,31 @@ internal static class Callback_CallbackWrapper_test_enum_and_struct_return_cb_cb
         return DiplomatCallback.Create(callback, s_runPointer);
     }
 
+    internal static DiplomatCallback Create(DiplomatCallbackBox box)
+    {
+        return DiplomatCallback.Create(box, s_runPointer);
+    }
+
 #if __IOS__
     [MonoPInvokeCallback(typeof(Run))]
 #endif
-    private static Raw.CallbackTestingStruct Invoke(IntPtr data, Raw.CallbackTestingStruct arg0)
+    private static Raw.DiplomatResultCallbackTestingStructFFIError Invoke(IntPtr data, Raw.CallbackTestingStruct arg0)
     {
+        DiplomatCallbackBox box = (DiplomatCallbackBox)GCHandle.FromIntPtr(data).Target!;
+        box.UnhandledException = null;
         try
         {
-            return ((Func<CallbackTestingStruct, CallbackTestingStruct>)GCHandle.FromIntPtr(data).Target!)(CallbackTestingStruct.FromFFI(arg0)).AsFFI();
+            CallbackTestingStruct result = ((Func<CallbackTestingStruct, CallbackTestingStruct>)box.Callback)(CallbackTestingStruct.FromFFI(arg0));
+            return Raw.DiplomatResultCallbackTestingStructFFIError.FromOk(result.AsFFI());
+        }
+        catch (FFIErrorException exception)
+        {
+            return Raw.DiplomatResultCallbackTestingStructFFIError.FromErr(exception.Inner);
         }
         catch (Exception exception)
         {
-            DiplomatCallback.FailFast(exception);
-            throw;
+            box.UnhandledException = exception;
+            return Raw.DiplomatResultCallbackTestingStructFFIError.FromErr(FFIError.Ffi);
         }
     }
 }
