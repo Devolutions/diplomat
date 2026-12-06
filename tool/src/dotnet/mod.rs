@@ -4896,6 +4896,152 @@ mod test {
         );
     }
 
+    fn run_dotnet_with_callback_refs(
+        tk_stream: proc_macro2::TokenStream,
+    ) -> (HashMap<String, String>, Vec<String>) {
+        let file = syn::parse2::<syn::File>(tk_stream).expect("failed to parse test module");
+        let mut attr_validator = BasicAttributeValidator::new("dotnet");
+        attr_validator.support = super::attr_support();
+        let mut cfg = diplomat_core::hir::LoweringConfig::default();
+        cfg.unsafe_references_in_callbacks = true;
+        let tcx = TypeContext::from_syn(
+            &file,
+            cfg,
+            attr_validator,
+            None,
+            &diplomat_core::ast::SpanLocation::None,
+        )
+        .expect("Failed to create context");
+
+        let mut config = Config::default();
+        config.shared_config.lib_name = Some("somelib".to_string());
+        let docs_url_gen = DocsUrlGenerator::with_base_urls(None, HashMap::new());
+        let (files, errors) = super::run(&tcx, &config, &docs_url_gen);
+        let errors = errors
+            .take_all()
+            .into_iter()
+            .map(|e| format!("{}: {}", e.0, e.1))
+            .collect();
+        (files.take_files(), errors)
+    }
+
+    #[test]
+    fn owned_opaque_callback_parameters_are_wrapped_before_the_call() {
+        let (files, errors) = run_dotnet(callback_test_module(quote! {
+            pub fn run(f: impl Fn(&str, Box<Holder>, Option<Box<Holder>>)) {
+                unimplemented!()
+            }
+        }));
+
+        assert!(errors.is_empty(), "unexpected diagnostics: {errors:?}");
+        let holder = files.get("Holder.cs").expect("expected Holder.cs output");
+        assert!(
+            holder.contains("public static void Run(Action<string, Holder, Holder?> f)"),
+            "got:\n{holder}"
+        );
+        let callback = files
+            .get("Callback_Holder_run_f.cs")
+            .expect("expected Callback_Holder_run_f.cs output");
+        for expected in [
+            "internal static unsafe class Callback_Holder_run_f",
+            "Run(IntPtr data, DiplomatSliceU8 arg0, Raw.Holder* arg1, Raw.Holder* arg2);",
+            "Raw.Holder* rawArg1 = arg1;",
+            "arg1 = null;",
+            "managedArg1 = new Holder(rawArg1);",
+            "Raw.Holder* rawArg2 = arg2;",
+            "arg2 = null;",
+            "managedArg2 = rawArg2 == null ? null : new Holder(rawArg2);",
+            "if (arg1 != null) Raw.Holder.Destroy(arg1);",
+            "if (arg2 != null) Raw.Holder.Destroy(arg2);",
+            "(DiplomatCallback.CopyUtf8(arg0), managedArg1, managedArg2);",
+        ] {
+            assert!(
+                callback.contains(expected),
+                "missing `{expected}` in:\n{callback}"
+            );
+        }
+    }
+
+    #[test]
+    fn callback_borrowed_opaque_parameters_are_invalidated_on_return() {
+        let (files, errors) = run_dotnet_with_callback_refs(quote! {
+            #[diplomat::bridge]
+            mod ffi {
+                #[diplomat::opaque_mut]
+                #[diplomat::attr(dotnet, manually_disposable)]
+                pub struct Item;
+
+                impl Item {
+                    pub fn run(f: impl Fn(&Item, &mut Item, Option<&Item>)) {
+                        unimplemented!()
+                    }
+                }
+            }
+        });
+
+        assert!(errors.is_empty(), "unexpected diagnostics: {errors:?}");
+        let callback = files
+            .get("Callback_Item_run_f.cs")
+            .expect("expected Callback_Item_run_f.cs output");
+        for expected in [
+            "Item managedArg0 = new Item(arg0, WrapperKind.SharedView, new NonSendGuard());",
+            "arg0Handle = managedArg0._diplomatHandle;",
+            "Item managedArg1 = new Item(arg1, WrapperKind.ExclusiveView, new NonSendGuard());",
+            "arg1Handle = managedArg1._diplomatHandle;",
+            "Item? managedArg2 = arg2 == null ? null : new Item(arg2, WrapperKind.SharedView, new NonSendGuard());",
+            "arg2Handle = managedArg2?._diplomatHandle;",
+            "arg2Handle?.ReleaseWrapper();",
+            "arg1Handle?.ReleaseWrapper();",
+            "arg0Handle?.ReleaseWrapper();",
+        ] {
+            assert!(
+                callback.contains(expected),
+                "missing `{expected}` in:\n{callback}"
+            );
+        }
+    }
+
+    #[test]
+    fn callback_borrowed_non_disposable_opaque_is_rejected() {
+        let (files, errors) = run_dotnet_with_callback_refs(quote! {
+            #[diplomat::bridge]
+            mod ffi {
+                #[diplomat::opaque_mut]
+                pub struct Item;
+
+                impl Item {
+                    pub fn run_shared(f: impl Fn(&Item)) {
+                        unimplemented!()
+                    }
+                    pub fn run_mut(f: impl Fn(&mut Item)) {
+                        unimplemented!()
+                    }
+                    pub fn run_opt(f: impl Fn(Option<&Item>)) {
+                        unimplemented!()
+                    }
+                    pub fn run_owned(f: impl Fn(Box<Item>)) {
+                        unimplemented!()
+                    }
+                }
+            }
+        });
+
+        assert_eq!(errors.len(), 3, "expected 3 diagnostics, got: {errors:?}");
+        for err in &errors {
+            assert!(
+                err.contains("manually_disposable"),
+                "expected manually_disposable diagnostic, got: {err}"
+            );
+        }
+        assert!(!files.contains_key("Callback_Item_run_shared_f.cs"));
+        assert!(!files.contains_key("Callback_Item_run_mut_f.cs"));
+        assert!(!files.contains_key("Callback_Item_run_opt_f.cs"));
+        assert!(
+            files.contains_key("Callback_Item_run_owned_f.cs"),
+            "owned Box<Item> should not require manually_disposable"
+        );
+    }
+
     #[test]
     fn unsupported_callback_shapes_are_rejected() {
         let cases = [
@@ -4909,11 +5055,11 @@ mod test {
             ),
             (
                 quote! {
-                    pub fn run(f: impl Fn(Box<Holder>)) {
+                    pub fn run(f: impl Fn(&[f64])) {
                         unimplemented!()
                     }
                 },
-                "callback `f` takes a parameter type that is not supported yet",
+                "unsupported slice element type",
             ),
         ];
 

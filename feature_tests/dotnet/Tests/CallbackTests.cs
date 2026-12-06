@@ -112,6 +112,128 @@ public class CallbackTests
     }
 
     [Fact]
+    public void Callback_ReceivesBorrowedOpaque_AndInvalidatesItAfterReturn()
+    {
+        using CallbackBuffer buf = CallbackBuffer.New("Bananna");
+        CallbackBuffer? escaped = null;
+
+        CallbackWrapper.TestDisposableOpaqueCbArg(op =>
+        {
+            escaped = op;
+            op.Set("split");
+        }, buf);
+
+        Assert.Equal("split", buf.Get());
+        Assert.NotNull(escaped);
+        Assert.Throws<ObjectDisposedException>(() => _ = escaped!.Get());
+
+        // Disposing the borrowed view inside the callback is idempotent with the
+        // invoker's finally cleanup and does not free Rust's buffer.
+        CallbackWrapper.TestDisposableOpaqueCbArg(op =>
+        {
+            op.Set("updated");
+            op.Dispose();
+        }, buf);
+
+        Assert.Equal("updated", buf.Get());
+    }
+
+    [Fact]
+    public void Callback_BorrowedOpaque_RejectsCrossThreadUse()
+    {
+        using CallbackBuffer buf = CallbackBuffer.New("initial");
+        Exception? backgroundError = null;
+
+        CallbackWrapper.TestDisposableOpaqueCbArg(op =>
+        {
+            var thread = new System.Threading.Thread(() =>
+            {
+                try
+                {
+                    op.Set("from-other-thread");
+                }
+                catch (Exception ex)
+                {
+                    backgroundError = ex;
+                }
+            });
+            thread.Start();
+            thread.Join();
+        }, buf);
+
+        Assert.IsType<InvalidOperationException>(backgroundError);
+        Assert.Equal("initial", buf.Get());
+    }
+
+    [Fact]
+    public void Callback_ReceivesOwnedAndOptionalOwnedOpaques_AndTransfersOwnership()
+    {
+        CallbackBuffer? keptFirst = null;
+        CallbackBuffer? keptSecond = null;
+
+        CallbackWrapper.TestOwnedOpaqueCb(true, (tag, first, second) =>
+        {
+            Assert.Equal("tag", tag);
+            keptFirst = first;
+            keptSecond = second;
+        });
+
+        using (keptFirst)
+        using (keptSecond)
+        {
+            Assert.NotNull(keptFirst);
+            Assert.NotNull(keptSecond);
+            Assert.Equal("owned-first", keptFirst!.Get());
+            Assert.Equal("owned-second", keptSecond!.Get());
+            keptFirst.Set("still-owned");
+            Assert.Equal("still-owned", keptFirst.Get());
+        }
+
+        CallbackBuffer? keptOnly = null;
+        CallbackWrapper.TestOwnedOpaqueCb(false, (tag, first, second) =>
+        {
+            Assert.Equal("tag", tag);
+            Assert.Null(second);
+            keptOnly = first;
+        });
+
+        using (keptOnly)
+        {
+            Assert.NotNull(keptOnly);
+            Assert.Equal("owned-first", keptOnly!.Get());
+        }
+    }
+
+    [Fact]
+    public void Callback_SharedBorrowedOpaque_RejectsMutation_AndHandlesNullOptional()
+    {
+        using CallbackBuffer buf = CallbackBuffer.New("readonly");
+        CallbackBuffer? escapedPrimary = null;
+        CallbackBuffer? escapedOptional = null;
+
+        CallbackWrapper.TestSharedAndOptOpaqueCb(true, buf, (primary, opt) =>
+        {
+            escapedPrimary = primary;
+            escapedOptional = opt;
+            Assert.Equal("readonly", primary.Get());
+            Assert.NotNull(opt);
+            Assert.Equal("readonly", opt!.Get());
+        });
+
+        Assert.Throws<ObjectDisposedException>(() => _ = escapedPrimary!.Get());
+        Assert.Throws<ObjectDisposedException>(() => _ = escapedOptional!.Get());
+
+        CallbackWrapper.TestSharedAndOptOpaqueCb(false, buf, (primary, opt) =>
+        {
+            Assert.Equal("readonly", primary.Get());
+            Assert.Null(opt);
+            // A `&CallbackBuffer` cannot be used for a `&mut self` call.
+            Assert.Throws<InvalidOperationException>(() => primary.Set("nope"));
+        });
+        Assert.Equal("readonly", buf.Get());
+    }
+
+    [Fact]
     public void NullCallback_Throws()
     {
         Assert.Throws<ArgumentNullException>(() => CallbackWrapper.TestNoArgs(null!));

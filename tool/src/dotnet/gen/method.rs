@@ -34,7 +34,9 @@ use crate::dotnet::r#gen::fillable::{
 
 use super::accessor::{AccessorInfo, AccessorKind, AccessorMarshal, AccessorValue};
 use super::{
-    callback::{CallbackValue, DotnetCallback, DotnetCallbackParam},
+    callback::{
+        CallbackValue, DotnetCallback, DotnetCallbackParam, OwnedOpaqueParam, ScopedOpaqueBorrow,
+    },
     DotnetPrimitives, ItemGenContext,
 };
 
@@ -3122,6 +3124,8 @@ impl<'ctx, 'tcx> ItemGenContext<'ctx, 'tcx> {
         let mut params = Vec::new();
         for (index, param) in callback.params.iter().enumerate() {
             let name = format!("arg{index}");
+            let mut scoped_borrow = None;
+            let mut owned_opaque = None;
             let (delegate_arg, raw_decl, managed_expr) = match &param.ty {
                 hir::Type::Primitive(p) => {
                     let primitive = self.lower_primitive(p)?;
@@ -3199,6 +3203,49 @@ impl<'ctx, 'tcx> ItemGenContext<'ctx, 'tcx> {
                         format!("DiplomatCallback.{copy}({name})"),
                     )
                 }
+                hir::Type::Opaque(path) => {
+                    let ty = self.opaque_name(path);
+                    let raw_decl = format!("Raw.{ty}* {name}");
+                    let is_optional = path.is_optional();
+                    let delegate_arg = if is_optional {
+                        format!("{ty}?")
+                    } else {
+                        ty.clone()
+                    };
+                    let managed_var = format!("managedArg{index}");
+                    if path.is_owned() {
+                        owned_opaque = Some(OwnedOpaqueParam {
+                            wrapper_type: ty,
+                            managed_var: managed_var.clone(),
+                            raw_var: format!("rawArg{index}"),
+                            raw_name: name,
+                            is_optional,
+                        });
+                    } else {
+                        if !path.resolve(self.tcx).attrs.manually_disposable {
+                            self.errors.push_error(format!(
+                                "[.NET backend] callback `{arg_name}` takes borrowed opaque \
+                                 `{ty}`, which is disposed when the callback returns; mark \
+                                 `{ty}` `#[diplomat::attr(dotnet, manually_disposable)]` so \
+                                 it cannot hand out retained borrows that outlive the callback"
+                            ));
+                            return None;
+                        }
+                        let wrapper_kind = match path.owner.mutability() {
+                            hir::Mutability::Immutable => "WrapperKind.SharedView",
+                            hir::Mutability::Mutable => "WrapperKind.ExclusiveView",
+                        };
+                        scoped_borrow = Some(ScopedOpaqueBorrow {
+                            wrapper_type: ty,
+                            managed_var: managed_var.clone(),
+                            handle_var: format!("arg{index}Handle"),
+                            raw_name: name,
+                            wrapper_kind,
+                            is_optional,
+                        });
+                    }
+                    (delegate_arg, raw_decl, managed_var)
+                }
                 other => {
                     self.errors.push_error(format!(
                         "[.NET backend] callback `{arg_name}` takes a parameter type that is \
@@ -3211,6 +3258,9 @@ impl<'ctx, 'tcx> ItemGenContext<'ctx, 'tcx> {
             params.push(DotnetCallbackParam {
                 raw_decl,
                 managed_expr,
+                needs_unsafe: scoped_borrow.is_some() || owned_opaque.is_some(),
+                scoped_borrow,
+                owned_opaque,
             });
         }
 

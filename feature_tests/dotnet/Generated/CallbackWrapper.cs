@@ -85,6 +85,56 @@ public partial struct CallbackWrapper
     }
 
 
+    public static void TestDisposableOpaqueCbArg(Action<CallbackBuffer> cb, CallbackBuffer a)
+    {
+        unsafe
+        {
+            if (cb == null) throw new ArgumentNullException(nameof(cb));
+            if (a == null) throw new ArgumentNullException(nameof(a));
+            BorrowLease<Raw.CallbackBuffer>? aLease = null;
+            try
+            {
+                aLease = a._diplomatHandle.Lease(BorrowKind.Exclusive);
+                Raw.CallbackWrapper.TestDisposableOpaqueCbArg(Callback_CallbackWrapper_test_disposable_opaque_cb_arg_cb.Create(cb), aLease!.Ptr);
+            }
+            finally
+            {
+                aLease?.Release();
+            }
+        }
+    }
+
+
+    public static void TestOwnedOpaqueCb(bool includeOptional, Action<string, CallbackBuffer, CallbackBuffer?> cb)
+    {
+        unsafe
+        {
+            if (cb == null) throw new ArgumentNullException(nameof(cb));
+            Raw.CallbackWrapper.TestOwnedOpaqueCb(includeOptional, Callback_CallbackWrapper_test_owned_opaque_cb_cb.Create(cb));
+        }
+    }
+
+
+    public static void TestSharedAndOptOpaqueCb(bool passSome, CallbackBuffer a, Action<CallbackBuffer, CallbackBuffer?> cb)
+    {
+        unsafe
+        {
+            if (a == null) throw new ArgumentNullException(nameof(a));
+            if (cb == null) throw new ArgumentNullException(nameof(cb));
+            BorrowLease<Raw.CallbackBuffer>? aLease = null;
+            try
+            {
+                aLease = a._diplomatHandle.Lease(BorrowKind.Shared);
+                Raw.CallbackWrapper.TestSharedAndOptOpaqueCb(passSome, aLease!.Ptr, Callback_CallbackWrapper_test_shared_and_opt_opaque_cb_cb.Create(cb));
+            }
+            finally
+            {
+                aLease?.Release();
+            }
+        }
+    }
+
+
     public static int TestStrCbArg(Func<string, int> f)
     {
         unsafe

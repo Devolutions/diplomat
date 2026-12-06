@@ -30,6 +30,15 @@ internal partial struct CallbackWrapper
     [return: MarshalAs(UnmanagedType.U1)]
     internal static unsafe extern bool TestSlicesCb([MarshalAs(UnmanagedType.U1)] bool empty, DiplomatCallback cb);
 
+    [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_disposable_opaque_cb_arg", CallingConvention = CallingConvention.Cdecl)]
+    internal static unsafe extern void TestDisposableOpaqueCbArg(DiplomatCallback cb, CallbackBuffer* a);
+
+    [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_owned_opaque_cb", CallingConvention = CallingConvention.Cdecl)]
+    internal static unsafe extern void TestOwnedOpaqueCb([MarshalAs(UnmanagedType.U1)] bool includeOptional, DiplomatCallback cb);
+
+    [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_shared_and_opt_opaque_cb", CallingConvention = CallingConvention.Cdecl)]
+    internal static unsafe extern void TestSharedAndOptOpaqueCb([MarshalAs(UnmanagedType.U1)] bool passSome, CallbackBuffer* a, DiplomatCallback cb);
+
     [DllImport(DiplomatNativeLib.Name, EntryPoint = "CallbackWrapper_test_str_cb_arg", CallingConvention = CallingConvention.Cdecl)]
     internal static unsafe extern int TestStrCbArg(DiplomatCallback f);
 

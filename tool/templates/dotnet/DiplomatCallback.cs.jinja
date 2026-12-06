@@ -8,6 +8,24 @@ using ObjCRuntime;
 
 namespace {{ namespace }}.Diplomat;
 
+internal sealed class NonSendGuard : ICallGuard
+{
+    private readonly int _ownerThreadId = Environment.CurrentManagedThreadId;
+
+    public void CheckForCall()
+    {
+        if (Environment.CurrentManagedThreadId != _ownerThreadId)
+        {
+            throw new InvalidOperationException(
+                "This value cannot be used from a different thread than the one that created it.");
+        }
+    }
+
+    public void Release()
+    {
+    }
+}
+
 /// <summary>
 /// What Rust receives for an <c>impl Fn</c> parameter: a handle to the managed
 /// delegate, the function that runs it, and the function that lets go of it.

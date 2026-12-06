@@ -9,7 +9,7 @@ using ObjCRuntime;
 
 namespace {{ namespace }}.Diplomat;
 
-internal static class {{ name }}
+internal static {% if needs_unsafe() %}unsafe {% endif %}class {{ name }}
 {
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     {%- if returns_bool() %}
@@ -37,7 +37,65 @@ internal static class {{ name }}
     {
         try
         {
+            {%- let owned = owned_opaques() %}
+            {%- if owned.len() == 1 %}
+            {%- let op = owned[0] %}
+            {%- if op.is_optional %}
+            {{ op.wrapper_type }}? {{ op.managed_var }} = {{ op.raw_name }} == null ? null : new {{ op.wrapper_type }}({{ op.raw_name }});
+            {%- else %}
+            {{ op.wrapper_type }} {{ op.managed_var }} = new {{ op.wrapper_type }}({{ op.raw_name }});
+            {%- endif %}
+            {%- else if owned.len() > 1 %}
+            {%- for op in owned.iter() %}
+            {{ op.wrapper_type }}{% if op.is_optional %}?{% endif %} {{ op.managed_var }};
+            {%- endfor %}
+            try
+            {
+                {%- for op in owned.iter() %}
+                Raw.{{ op.wrapper_type }}* {{ op.raw_var }} = {{ op.raw_name }};
+                {{ op.raw_name }} = null;
+                {%- if op.is_optional %}
+                {{ op.managed_var }} = {{ op.raw_var }} == null ? null : new {{ op.wrapper_type }}({{ op.raw_var }});
+                {%- else %}
+                {{ op.managed_var }} = new {{ op.wrapper_type }}({{ op.raw_var }});
+                {%- endif %}
+                {%- endfor %}
+            }
+            catch
+            {
+                {%- for op in owned.iter() %}
+                if ({{ op.raw_name }} != null) Raw.{{ op.wrapper_type }}.Destroy({{ op.raw_name }});
+                {%- endfor %}
+                throw;
+            }
+            {%- endif %}
+            {%- let borrows = scoped_borrows() %}
+            {%- if !borrows.is_empty() %}
+            {%- for borrow in borrows.iter() %}
+            RustHandle<Raw.{{ borrow.wrapper_type }}>? {{ borrow.handle_var }} = null;
+            {%- endfor %}
+            try
+            {
+                {%- for borrow in borrows.iter() %}
+                {%- if borrow.is_optional %}
+                {{ borrow.wrapper_type }}? {{ borrow.managed_var }} = {{ borrow.raw_name }} == null ? null : new {{ borrow.wrapper_type }}({{ borrow.raw_name }}, {{ borrow.wrapper_kind }}, new NonSendGuard());
+                {{ borrow.handle_var }} = {{ borrow.managed_var }}?._diplomatHandle;
+                {%- else %}
+                {{ borrow.wrapper_type }} {{ borrow.managed_var }} = new {{ borrow.wrapper_type }}({{ borrow.raw_name }}, {{ borrow.wrapper_kind }}, new NonSendGuard());
+                {{ borrow.handle_var }} = {{ borrow.managed_var }}._diplomatHandle;
+                {%- endif %}
+                {%- endfor %}
+                {{ call_statement() }}
+            }
+            finally
+            {
+                {%- for borrow in borrows.iter().rev() %}
+                {{ borrow.handle_var }}?.ReleaseWrapper();
+                {%- endfor %}
+            }
+            {%- else %}
             {{ call_statement() }}
+            {%- endif %}
         }
         catch (Exception exception)
         {
