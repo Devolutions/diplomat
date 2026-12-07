@@ -1,7 +1,7 @@
 #[allow(clippy::needless_lifetimes, deprecated)]
 #[diplomat::bridge]
 pub mod ffi {
-    use diplomat_runtime::DiplomatStr16;
+    use diplomat_runtime::DiplomatUnvalidatedUtf16;
 
     use crate::imports::ffi::ImportedStruct;
     use std::fmt::Write;
@@ -57,6 +57,7 @@ pub mod ffi {
 
     #[diplomat::attr(auto, mut_struct_ref)]
     #[diplomat::attr(auto, abi_compatible)]
+    #[diplomat::attr(rust, disable)]
     pub struct MyStruct {
         a: u8,
         b: bool,
@@ -70,6 +71,7 @@ pub mod ffi {
     // Related to issue https://github.com/rust-diplomat/diplomat/issues/803
     // `diplomat-tool js` was crashing when trying to process options-in-structs
     #[diplomat::attr(dotnet, disable)]
+    #[diplomat::attr(rust, disable)]
     pub struct MyStructContainingAnOption {
         pub(crate) a: DiplomatOption<MyStruct>,
         pub(crate) b: DiplomatOption<DefaultEnum>,
@@ -84,7 +86,7 @@ pub mod ffi {
             Box::new(Opaque("".into()))
         }
 
-        pub fn try_from_utf8(input: &DiplomatStr) -> Option<Box<Self>> {
+        pub fn try_from_utf8(input: &DiplomatUnvalidatedUtf8) -> Option<Box<Self>> {
             let s = std::str::from_utf8(input).ok()?;
             Some(Box::new(Self(s.into())))
         }
@@ -102,6 +104,7 @@ pub mod ffi {
         #[diplomat::rust_link(Something::something_small, FnInStruct, compact)]
         #[diplomat::rust_link(SomethingElse::something, FnInStruct, compact)]
         #[diplomat::rust_link(SomethingElse::something_else, FnInStruct, hidden)]
+        #[diplomat::attr(rust, disable)]
         pub fn assert_struct(&self, s: MyStruct) {
             s.assert_value();
         }
@@ -166,7 +169,7 @@ pub mod ffi {
             guard.len() + other
         }
 
-        pub fn dummy_str<'a>(&'a self) -> &'a DiplomatStr {
+        pub fn dummy_str<'a>(&'a self) -> &'a DiplomatUnvalidatedUtf8 {
             "A const str with non byte char: 餐 which is a DiplomatChar,".as_bytes()
         }
 
@@ -184,7 +187,7 @@ pub mod ffi {
 
     impl Utf16Wrap {
         #[diplomat::attr(auto, constructor)]
-        pub fn from_utf16(input: &DiplomatStr16) -> Box<Self> {
+        pub fn from_utf16(input: &DiplomatUnvalidatedUtf16) -> Box<Self> {
             Box::new(Self(input.into()))
         }
 
@@ -192,7 +195,7 @@ pub mod ffi {
             let _infallible = write!(write, "{:?}", self.0);
         }
 
-        pub fn borrow_cont<'a>(&'a self) -> &'a DiplomatStr16 {
+        pub fn borrow_cont<'a>(&'a self) -> &'a DiplomatUnvalidatedUtf16 {
             &self.0
         }
 
@@ -524,8 +527,9 @@ pub mod ffi {
     }
 
     #[diplomat::attr(dotnet, disable)]
+    #[diplomat::attr(rust, disable)]
     pub struct StructWithSlices<'a> {
-        pub first: DiplomatStrSlice<'a>,
+        pub first: DiplomatUnvalidatedUtf8Slice<'a>,
         pub second: DiplomatSlice<'a, u16>,
     }
 
@@ -538,6 +542,7 @@ pub mod ffi {
     #[diplomat::attr(auto, abi_compatible)]
     #[diplomat::attr(auto, mut_struct_ref)]
     #[derive(Clone)]
+    #[diplomat::attr(rust, disable)]
     pub struct PrimitiveStruct {
         x: f32,
         a: bool,
@@ -635,6 +640,7 @@ pub mod ffi {
     #[diplomat::attr(dart, disable)]
     #[diplomat::attr(dotnet, disable)]
     #[diplomat::attr(auto, mut_struct_ref)]
+    #[diplomat::attr(rust, disable)]
     pub struct StructOfOpaque<'a> {
         i: &'a Opaque,
         j: &'a mut OpaqueMut,
@@ -819,7 +825,7 @@ pub mod ffi {
         }
 
         #[diplomat::attr(auto, setter = "utf16_text")]
-        pub fn set_utf16_text(&mut self, value: &DiplomatStr16) {
+        pub fn set_utf16_text(&mut self, value: &DiplomatUnvalidatedUtf16) {
             self.text = String::from_utf16_lossy(value);
         }
     }

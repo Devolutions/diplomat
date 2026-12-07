@@ -96,10 +96,10 @@ Where `SuccessType` and `ErrorType` are converted from the given rust type into 
 |----------------------------------------|-------------------|
 |           `&[Primitive]`               |`DiplomatPrimitiveView`|
 |           `&mut[Primitive]`            |`DiplomatPrimitiveViewMut`|
-|`&str` or `&DiplomatStr` or `DiplomatStrSlice` or `DiplomatUtf8StrSlice`|`DiplomatStringView`|
-|`&DiplomatStr16` or `DiplomatStr16Slice`|`DiplomatString16View`|
-|`&[&str] or &[DiplomatStrSlice]` or `&[DiplomatUtf8StrSlice]`|`DiplomatStringsView`|
-|`&[DiplomatStr16Slice]`|`DiplomatStrings16View`|
+|`&str` or `&DiplomatUnvalidatedUtf8` or `DiplomatUnvalidatedUtf8Slice` or `DiplomatValidUtf8Slice`|`DiplomatStringView`|
+|`&DiplomatUnvalidatedUtf16` or `DiplomatUnvalidatedUtf16Slice`|`DiplomatString16View`|
+|`&[&str] or &[DiplomatUnvalidatedUtf8Slice]` or `&[DiplomatValidUtf8Slice]`|`DiplomatStringsView`|
+|`&[DiplomatUnvalidatedUtf16Slice]`|`DiplomatStrings16View`|
 
 `PrimitiveName` is the Rust primitive's name (but in UpperCamelCase). These have the following format:
 
@@ -137,7 +137,7 @@ typedef struct DiplomatWrite {
 The C bindings expose the default implementation through the functions:
 
 ```c
-DiplomatWrite diplomat_simple_write(char* buf, size_t buf_size);
+DiplomatWrite diplomat_array_write_create(char* buf, size_t buf_size);
 
 DiplomatWrite* diplomat_buffer_write_create(size_t cap);
 char* diplomat_buffer_write_get_bytes(DiplomatWrite* t);
@@ -172,13 +172,13 @@ The VTable contains all of the pointers to the functions which implement the tra
 Callback arguments generate a struct:
 
 ```c
-typedef struct DiplomatCallback_FunctionName_ParameterName {
+typedef struct Callback_FunctionName_ParameterName {
     const void* data;
     void (*run_callback)(const void*, /*...*/);
     void (*destructor)(const void*);
-} DiplomatCallback_FunctionName_ParameterName;
+} Callback_FunctionName_ParameterName;
 ```
 
-`data` represents the pointer to the `DiplomatCallback_FunctionName_ParameterName` struct in C. `run_callback` is a pointer to the C function that implements the callback, and `destructor` is a pointer to the destructor for `data`. `destructor` and `data` can both be nullptrs if there is no data associated with the callback (i.e., if in C++ you are only passing in a function, not a function and a pointer).
+`data` represents the pointer to the `Callback_FunctionName_ParameterName` struct in C. `run_callback` is a pointer to the C function that implements the callback, and `destructor` is a pointer to the destructor for `data`. `destructor` and `data` can both be nullptrs if there is no data associated with the callback (i.e., if in C++ you are only passing in a function, not a function and a pointer).
 
 {{supports("c")}}

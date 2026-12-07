@@ -75,9 +75,9 @@ the same way only when that opaque is opted into
 `#[diplomat::attr(dotnet, manually_disposable)]`.
 
 In accessor position a string-shaped parameter is always `string`, even for
-`&DiplomatStr` (which is `byte[]` everywhere else, zero-copy and unvalidated). A property
+`&DiplomatUnvalidatedUtf8` (which is `byte[]` everywhere else, zero-copy and unvalidated). A property
 cannot have one type for reading and another for writing, and every other backend already
-maps `&DiplomatStr` to its string type — `std::string_view` in C++/Nanobind, `String` in
+maps `&DiplomatUnvalidatedUtf8` to its string type — `std::string_view` in C++/Nanobind, `String` in
 Dart, `string` in JS. Parameters outside accessors keep the zero-copy `byte[]` shape.
 
 `#[diplomat::rename]` is applied after case conversion, so its value is used verbatim
@@ -197,10 +197,10 @@ stays alive and its source edges remain reachable and validated through P/Invoke
 The backend supports both UTF-8 and UTF-16 strings, zero-copy wherever the C# and Rust
 representations line up:
 
-* `&DiplomatStr16` params and returns: a C# `string` is already a flat UTF-16 buffer, so
+* `&DiplomatUnvalidatedUtf16` params and returns: a C# `string` is already a flat UTF-16 buffer, so
   these are always zero-copy — pinned directly with `fixed` (or, if the return value
   borrows it, via `ReadOnlyMemory<char>` + the same pinning holder slices use).
-* `&DiplomatStr` params and returns (unvalidated UTF-8 — Rust places no validity
+* `&DiplomatUnvalidatedUtf8` params and returns (unvalidated UTF-8 — Rust places no validity
   requirement on the caller): treated exactly like `&[u8]`, so these are also zero-copy —
   `byte[]` / `ReadOnlyMemory<byte>` pinned directly, no transcoding.
 * `&str` params (validated UTF-8 — Rust requires the caller to guarantee well-formed
@@ -209,7 +209,7 @@ representations line up:
   `Diplomat.Utf8.Clone(...)` helper rather than inlined, so it stays visible in the
   generated source instead of hiding inside generic marshalling.
 
-A borrowed string or slice return (`&'a str` / `&'a DiplomatStr` / `&'a DiplomatStr16` /
+A borrowed string or slice return (`&'a str` / `&'a DiplomatUnvalidatedUtf8` / `&'a DiplomatUnvalidatedUtf16` /
 `&'a [u8]` / `&'a [u32]`) surfaces as `DiplomatBorrowedSpan<T>` — a zero-copy view over
 memory Rust still owns, rooted with managed source-handle edges. It validates those sources
 before every raw access and implements `IDisposable` to release its edges. It intentionally
@@ -221,8 +221,66 @@ An owned `Box<[u8]>` return surfaces as `RustVec` — it owns the native allocat
 `IDisposable`, and offers the same `WithSpan(...)` / `Clone()` shape as
 `DiplomatBorrowedSpan<T>` (it deliberately avoids `MemoryManager<T>` for the same reason:
 `GetSpan()`'s result wouldn't keep the owner alive). Other owned string/slice returns
-(`Box<str>`, `Box<[T]>` for `T` other than `u8`) and `&[&str]` (`&[DiplomatStrSlice]`)
+(`Box<str>`, `Box<[T]>` for `T` other than `u8`) and `&[&str]` (`&[DiplomatUnvalidatedUtf8Slice]`)
 parameters aren't supported yet.
+
+## Callbacks
+
+An `impl Fn` or `impl FnMut` parameter becomes a delegate: `Action<...>` when the callback
+returns `Result<(), E>`, `Func<..., T>` when it returns `Result<T, E>`.
+
+```rust
+pub enum CallbackError {
+    #[diplomat::attr(auto, ffi_error)]
+    Ffi,
+    User,
+}
+
+pub fn new(func: impl Fn(i32) -> Result<i32, CallbackError> + 'static) -> Box<CallbackHolder> { ... }
+pub fn call(&self, a: i32) -> i32 { ... }
+```
+
+```csharp
+CallbackHolder holder = CallbackHolder.New(v => v + 1);
+int four = holder.Call(3);
+```
+
+This backend enables `callback_returns_must_be_fallible`: every callback must return
+`Result<T, E>`, where `E` is an enum with one variant marked `#[diplomat::attr(auto, ffi_error)]`.
+A managed exception cannot unwind across an `extern "C"` boundary into Rust, so:
+
+* Returning normally sends `Ok`.
+* Throwing the generated `{E}Exception` sends `Err(ex.Inner)`.
+* Throwing any other exception stores it on that callback's own wrapper box and sends
+  `Err(E.{FfiVariant})` back to Rust instead of terminating the process. When the enclosing
+  C# method propagates that `Err` back, the thrown `{E}Exception` attaches the box's exception
+  as `InnerException` without any thread-local state.
+
+A callback can take primitives, enums, structs, strings (`&str`, `&DiplomatUnvalidatedUtf8`,
+`&DiplomatUnvalidatedUtf16`), immutable primitive slices (`&[u8]`, `&[u16]`, `&[u32]`), and
+owned or borrowed opaques (`Box<T>`, `&T`, `&mut T`, and their `Option` forms). Strings and
+slices are copied into managed values before the delegate runs. A borrowed opaque parameter
+(`&T`, `&mut T`, `Option<&T>`, `Option<&mut T>`) is disposed by the callback invoker as soon as
+the callback returns and is bound to the thread that invoked the callback (using it from
+another thread throws `InvalidOperationException`), so `T` must be marked
+`#[diplomat::attr(dotnet, manually_disposable)]`; that ensures `T` cannot hand out retained
+borrows that outlive the callback. The `Ok` type of
+the callback's `Result` can be `()`, a primitive, an enum, or a non-zero-sized struct. Other
+shapes are rejected during generation, so disable them with `#[diplomat::attr(dotnet, disable)]`.
+
+The delegate stays alive for as long as Rust holds the callback, and is released when Rust
+drops it: at the end of the call for a plain `impl Fn`, or when the Rust value that stored a
+`'static` callback is destroyed. Note two things:
+
+* A stored delegate that captures the wrapper of the value storing it keeps that wrapper
+  alive forever, because the delegate is only released by the wrapper's own cleanup. Don't
+  capture the holder in its own callback.
+* Rust runs a callback synchronously while the native call is in progress (or on a Rust-owned
+  thread for a stored callback). Passing an `async void` delegate (such as `async () => await ...`)
+  to an `Action` callback is rejected with `ArgumentException` before entering Rust. The borrow
+  rules above still apply inside a callback: re-entering a value in the middle of a `&mut self`
+  call throws `InvalidOperationException`, which is caught and returned to Rust as the `ffi_error`
+  variant rather than crashing the process.
 
 ## Examples
 The best way to learn to use the .NET backend is to first understand Diplomat generally

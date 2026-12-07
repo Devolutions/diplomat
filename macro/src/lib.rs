@@ -144,11 +144,12 @@ fn gen_custom_vtable(custom_trait: &ast::Trait, custom_trait_vtable_type: &Ident
         pub alignment: usize,
     ));
     for m in &custom_trait.methods {
-        let mut param_types: Vec<syn::Type> = m.params.iter().map(|p| param_ty(&p.ty)).collect();
+        let mut param_types: Vec<syn::Type> =
+            m.params.iter().map(|p| param_ty(p.ty.ty())).collect();
         let method_name = Ident::new(&format!("run_{}_callback", m.name), Span::call_site());
         let return_tokens = match &m.output_type {
             Some(ret_ty) => {
-                let conv_ret_ty = ret_ty.ffi_safe_version().to_syn();
+                let conv_ret_ty = ret_ty.ty().ffi_safe_version().to_syn();
 
                 quote!( -> #conv_ret_ty)
             }
@@ -187,9 +188,10 @@ fn gen_custom_trait_impl(custom_trait: &ast::Trait, custom_trait_struct_name: &I
             .params
             .iter()
             .map(|p| {
-                let orig_type = p.ty.to_syn();
-                let p_ty = param_ty(&p.ty);
-                if let Some(conversion) = param_conversion(&p.name.clone(), &p.ty, Some(&p_ty)) {
+                let orig_type = p.ty.ty().to_syn();
+                let p_ty = param_ty(p.ty.ty());
+                if let Some(conversion) = param_conversion(&p.name.clone(), p.ty.ty(), Some(&p_ty))
+                {
                     all_params_conversion.push(conversion);
                 }
                 let p_name = &p.name;
@@ -199,10 +201,10 @@ fn gen_custom_trait_impl(custom_trait: &ast::Trait, custom_trait_struct_name: &I
         let method_name = &m.name;
         let (return_tokens, end_token) = match &m.output_type {
             Some(ret_ty) => {
-                let conv_ret_ty = ret_ty.to_syn();
+                let conv_ret_ty = ret_ty.ty().to_syn();
                 (
                     quote!( -> #conv_ret_ty),
-                    match ret_ty {
+                    match ret_ty.ty() {
                         ast::TypeName::Result(_, _, StdlibOrDiplomat::Stdlib)
                         | ast::TypeName::Option(_, StdlibOrDiplomat::Stdlib) => {
                             quote!(.into())
@@ -271,7 +273,7 @@ fn gen_custom_type_method(strct: &ast::CustomType, m: &ast::Method) -> Item {
         extern_ident,
         self_param: m.self_param.as_ref(),
         params: &m.params,
-        return_type: m.return_type.as_ref(),
+        return_type: m.return_type.as_ref().map(|r| r.ty()),
         lifetime_env: &m.lifetime_env,
         attrs: &m.attrs,
     })
@@ -305,11 +307,11 @@ fn gen_custom_function(func_info: FuncGen) -> Item {
     let mut all_params_conversion = vec![];
     let mut all_params_names = vec![];
     func_info.params.iter().for_each(|p| {
-        let ty = param_ty(&p.ty);
+        let ty = param_ty(p.ty.ty());
         let name = &p.name;
         all_params_names.push(name);
         all_params.push(syn::parse_quote!(#name: #ty));
-        if let Some(conversion) = param_conversion(&p.name, &p.ty, None) {
+        if let Some(conversion) = param_conversion(&p.name, p.ty.ty(), None) {
             all_params_conversion.push(conversion);
         }
     });
@@ -417,7 +419,7 @@ fn gen_custom_function(func_info: FuncGen) -> Item {
         .filter(|p| p.is_write())
         .map(|p| {
             let p = &p.name;
-            quote! { #p.flush(); }
+            quote! { #p.internal_flush(); }
         })
         .collect::<Vec<_>>();
 
@@ -714,7 +716,7 @@ fn gen_bridge(mut input: ItemMod) -> ItemMod {
             extern_ident,
             self_param: None,
             params: &func.params,
-            return_type: func.output_type.as_ref(),
+            return_type: func.output_type.as_ref().map(|o| o.ty()),
             lifetime_env: &func.lifetimes,
             attrs: &func.attrs,
         }))
@@ -858,7 +860,7 @@ mod tests {
                     struct Foo {}
 
                     impl Foo {
-                        pub fn from_str(s: &DiplomatStr) {
+                        pub fn from_str(s: &DiplomatUnvalidatedUtf8) {
                             unimplemented!()
                         }
                     }
@@ -873,25 +875,25 @@ mod tests {
         insta::assert_snapshot!(pretty_print_code(
             gen_bridge(parse_quote! {
                 mod ffi {
-                    use diplomat_runtime::{DiplomatStr, DiplomatStr16, DiplomatByte, DiplomatOwnedSlice,
-                                           DiplomatOwnedStr16Slice, DiplomatOwnedStrSlice, DiplomatOwnedUTF8StrSlice,
-                                           DiplomatSlice, DiplomatSliceMut, DiplomatStr16Slice, DiplomatStrSlice, DiplomatUtf8StrSlice};
+                    use diplomat_runtime::{DiplomatUnvalidatedUtf8, DiplomatUnvalidatedUtf16, DiplomatByte, DiplomatOwnedSlice,
+                                           DiplomatOwnedUnvalidatedUtf16Slice, DiplomatOwnedUnvalidatedUtf8Slice, DiplomatOwnedValidUtf8Slice,
+                                           DiplomatSlice, DiplomatSliceMut, DiplomatUnvalidatedUtf16Slice, DiplomatUnvalidatedUtf8Slice, DiplomatValidUtf8Slice};
                     struct Foo<'a> {
                         a: DiplomatSlice<'a, u8>,
                         b: DiplomatSlice<'a, u16>,
-                        c: DiplomatUtf8StrSlice<'a>,
-                        d: DiplomatStrSlice<'a>,
-                        e: DiplomatStr16Slice<'a>,
+                        c: DiplomatValidUtf8Slice<'a>,
+                        d: DiplomatUnvalidatedUtf8Slice<'a>,
+                        e: DiplomatUnvalidatedUtf16Slice<'a>,
                         f: DiplomatSlice<'a, DiplomatByte>,
                     }
 
                     impl Foo {
-                        pub fn make(a: &'a [u8], b: &'a [u16], c: &'a str, d: &'a DiplomatStr, e: &'a DiplomatStr16, f: &'a [DiplomatByte]) -> Self {
+                        pub fn make(a: &'a [u8], b: &'a [u16], c: &'a str, d: &'a DiplomatUnvalidatedUtf8, e: &'a DiplomatUnvalidatedUtf16, f: &'a [DiplomatByte]) -> Self {
                             Foo {
                                 a, b, c, d, e, f,
                             }
                         }
-                        pub fn make_runtime_types(a: DiplomatSlice<'a, u8>, b: DiplomatSlice<'a, u16>, c: DiplomatUtf8StrSlice<'a>, d: DiplomatStrSlice<'a>, e: DiplomatStr16Slice<'a>, f: DiplomatSlice<'a, DiplomatByte>) -> Self {
+                        pub fn make_runtime_types(a: DiplomatSlice<'a, u8>, b: DiplomatSlice<'a, u16>, c: DiplomatValidUtf8Slice<'a>, d: DiplomatUnvalidatedUtf8Slice<'a>, e: DiplomatUnvalidatedUtf16Slice<'a>, f: DiplomatSlice<'a, DiplomatByte>) -> Self {
                             Foo {
                                 a: a.into(),
                                 b: b.into(),
@@ -901,10 +903,10 @@ mod tests {
                                 f: f.into(),
                             }
                         }
-                        pub fn boxes(a: Box<[u8]>, b: Box<[u16]>, c: Box<str>, d: Box<DiplomatStr>, e: Box<DiplomatStr16>, f: Box<[DiplomatByte]>) -> Self {
+                        pub fn boxes(a: Box<[u8]>, b: Box<[u16]>, c: Box<str>, d: Box<DiplomatUnvalidatedUtf8>, e: Box<DiplomatUnvalidatedUtf16>, f: Box<[DiplomatByte]>) -> Self {
                             unimplemented!()
                         }
-                        pub fn boxes_runtime_types(a: DiplomatOwnedSlice<u8>, b: DiplomatOwnedSlice<u16>, c: DiplomatOwnedUTF8StrSlice, d: DiplomatOwnedStrSlice, e: DiplomatOwnedStr16Slice, f: DiplomatOwnedSlice<DiplomatByte>) -> Self {
+                        pub fn boxes_runtime_types(a: DiplomatOwnedSlice<u8>, b: DiplomatOwnedSlice<u16>, c: DiplomatOwnedValidUtf8Slice, d: DiplomatOwnedUnvalidatedUtf8Slice, e: DiplomatOwnedUnvalidatedUtf16Slice, f: DiplomatOwnedSlice<DiplomatByte>) -> Self {
                             unimplemented!()
                         }
                         pub fn a(self) -> &[u8] {
@@ -916,10 +918,10 @@ mod tests {
                         pub fn c(self) -> &str {
                             self.c
                         }
-                        pub fn d(self) -> &DiplomatStr {
+                        pub fn d(self) -> &DiplomatUnvalidatedUtf8 {
                             self.d
                         }
-                        pub fn e(self) -> &DiplomatStr16 {
+                        pub fn e(self) -> &DiplomatUnvalidatedUtf16 {
                             self.e
                         }
                         pub fn f(self) -> &[DiplomatByte] {
@@ -930,6 +932,66 @@ mod tests {
             })
             .to_token_stream()
         ));
+    }
+
+    #[test]
+    fn legacy_string_aliases_expand_to_new_types() {
+        let legacy = gen_bridge(parse_quote! {
+            mod ffi {
+                struct Foo<'a> {
+                    a: DiplomatStrSlice<'a>,
+                    b: DiplomatStr16Slice<'a>,
+                    c: DiplomatUtf8StrSlice<'a>,
+                }
+
+                impl<'a> Foo<'a> {
+                    pub fn take_refs(a: &'a DiplomatStr, b: &'a DiplomatStr16) {}
+                    pub fn take_owned(
+                        a: Box<DiplomatStr>,
+                        b: Box<DiplomatStr16>,
+                        c: DiplomatOwnedStrSlice,
+                        d: DiplomatOwnedStr16Slice<'static>,
+                        e: DiplomatOwnedUtf8StrSlice,
+                        f: DiplomatOwnedUTF8StrSlice,
+                    ) {}
+                }
+            }
+        });
+        let modern = gen_bridge(parse_quote! {
+            mod ffi {
+                struct Foo<'a> {
+                    a: DiplomatUnvalidatedUtf8Slice<'a>,
+                    b: DiplomatUnvalidatedUtf16Slice<'a>,
+                    c: DiplomatValidUtf8Slice<'a>,
+                }
+
+                impl<'a> Foo<'a> {
+                    pub fn take_refs(a: &'a DiplomatUnvalidatedUtf8, b: &'a DiplomatUnvalidatedUtf16) {}
+                    pub fn take_owned(
+                        a: Box<DiplomatUnvalidatedUtf8>,
+                        b: Box<DiplomatUnvalidatedUtf16>,
+                        c: DiplomatOwnedUnvalidatedUtf8Slice,
+                        d: DiplomatOwnedUnvalidatedUtf16Slice,
+                        e: DiplomatOwnedValidUtf8Slice,
+                        f: DiplomatOwnedValidUtf8Slice,
+                    ) {}
+                }
+            }
+        });
+
+        let [legacy_fns, modern_fns] = [legacy, modern].map(|m| {
+            m.content
+                .unwrap()
+                .1
+                .into_iter()
+                .filter_map(|item| match item {
+                    syn::Item::Fn(f) => Some(pretty_print_code(f.to_token_stream())),
+                    _ => None,
+                })
+                .collect::<Vec<String>>()
+        });
+
+        assert_eq!(legacy_fns, modern_fns);
     }
 
     #[test]

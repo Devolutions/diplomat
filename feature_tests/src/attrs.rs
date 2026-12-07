@@ -243,8 +243,8 @@ pub mod ffi {
 
     impl MyIndexer {
         #[diplomat::attr(auto, constructor)]
-        pub fn new(v: DiplomatSlice<DiplomatStrSlice>) -> Box<Self> {
-            let boxed: &[DiplomatStrSlice] = v.into();
+        pub fn new(v: DiplomatSlice<DiplomatUnvalidatedUtf8Slice>) -> Box<Self> {
+            let boxed: &[DiplomatUnvalidatedUtf8Slice] = v.into();
             let new_vec = boxed
                 .iter()
                 .map(|sl| String::from_utf8(sl.to_vec()).unwrap())
@@ -253,13 +253,16 @@ pub mod ffi {
         }
 
         #[diplomat::attr(auto, indexer)]
-        pub fn get<'a>(&'a self, i: usize) -> Option<&'a DiplomatStr> {
+        pub fn get<'a>(&'a self, i: usize) -> Option<&'a DiplomatUnvalidatedUtf8> {
             self.0.get(i).as_ref().map(|string| string.as_bytes())
         }
 
         #[diplomat::cfg(all(supports=method_overloading, not(kotlin)))]
         #[diplomat::attr(auto, indexer)]
-        pub fn get_str<'a>(&'a self, s: &DiplomatStr) -> Option<&'a DiplomatStr> {
+        pub fn get_str<'a>(
+            &'a self,
+            s: &DiplomatUnvalidatedUtf8,
+        ) -> Option<&'a DiplomatUnvalidatedUtf8> {
             let st = String::from_utf8(s.to_vec()).unwrap();
             self.0.iter().find(|i| **i == st).map(|s| s.as_bytes())
         }
@@ -446,6 +449,25 @@ pub mod ffi {
         pub fn deprecated(self) {}
     }
 
+    #[diplomat::attr(not(kotlin), disable)]
+    pub struct StructWithRenamedFields {
+        inner: StructWithAttrs,
+        opt_inner: DiplomatOption<StructWithAttrs>,
+        attr_enum: AttrEnum,
+        opt_attr_enum: DiplomatOption<AttrEnum>,
+    }
+
+    impl StructWithRenamedFields {
+        pub fn with_opt_inner(self, opt_inner: Option<StructWithAttrs>) -> Self {
+            Self {
+                inner: self.inner,
+                opt_inner: opt_inner.into(),
+                attr_enum: self.attr_enum,
+                opt_attr_enum: self.opt_attr_enum,
+            }
+        }
+    }
+
     #[deprecated(note = "use Foo")]
     pub struct DeprecatedStruct;
 
@@ -534,7 +556,7 @@ pub mod ffi {
         )
     )]
     #[repr(C)]
-    pub struct StringList(DiplomatOwnedStrSlice);
+    pub struct StringList(DiplomatOwnedUnvalidatedUtf8Slice);
 
     impl StringList {
         // We want to generate the bindings for this ourselves:
