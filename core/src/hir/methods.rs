@@ -59,6 +59,8 @@ pub struct Callback {
     pub name: Option<super::defs::Ident>,
     pub attrs: Option<Attrs>,
     pub docs: Option<Docs>,
+    /// True when the callback parameter declared a `+ 'static` bound (so Rust may store it past the call).
+    pub is_static: bool,
 }
 
 // uninstantiatable; represents no callback allowed

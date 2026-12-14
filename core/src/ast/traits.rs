@@ -18,6 +18,10 @@ pub struct Trait {
     pub attrs: Attrs,
     pub is_sync: bool,
     pub is_send: bool,
+    /// True when the trait has any `'static` bound, unknown supertrait, or
+    /// trait-level `where` clause that could allow `impl Trait` to satisfy `'static`.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub may_be_static: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Debug)]
@@ -119,29 +123,32 @@ impl Trait {
             }
         }
         let (mut is_sync, mut is_send) = (false, false);
+        let mut may_be_static = trt
+            .generics
+            .where_clause
+            .as_ref()
+            .is_some_and(|wc| !wc.predicates.is_empty());
         for supertrait in &trt.supertraits {
-            if let syn::TypeParamBound::Trait(syn::TraitBound {
-                path: syn::Path { segments, .. },
-                ..
-            }) = supertrait
-            {
-                let mut seg_iter = segments.iter();
-                if let Some(syn::PathSegment { ident, .. }) = seg_iter.next() {
-                    if *ident != "std" {
-                        continue;
-                    }
-                }
-                if let Some(syn::PathSegment { ident, .. }) = seg_iter.next() {
-                    if *ident != "marker" {
-                        continue;
-                    }
-                }
-                if let Some(syn::PathSegment { ident, .. }) = seg_iter.next() {
-                    if *ident == "Send" {
+            match supertrait {
+                syn::TypeParamBound::Trait(syn::TraitBound {
+                    path: syn::Path { segments, .. },
+                    ..
+                }) if segments.len() == 3
+                    && segments.iter().all(|s| s.arguments.is_none())
+                    && segments[0].ident == "std"
+                    && segments[1].ident == "marker"
+                    && (segments[2].ident == "Send" || segments[2].ident == "Sync") =>
+                {
+                    if segments[2].ident == "Send" {
                         is_send = true;
-                    } else if *ident == "Sync" {
+                    } else {
                         is_sync = true;
                     }
+                }
+                _ => {
+                    // Any other supertrait (including `: 'static`, `: std::any::Any`, or
+                    // custom marker traits) may imply `'static`, so treat conservatively.
+                    may_be_static = true;
                 }
             }
         }
@@ -154,6 +161,7 @@ impl Trait {
             attrs,
             is_send,
             is_sync,
+            may_be_static,
         }
     }
 }

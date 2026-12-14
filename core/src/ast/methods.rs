@@ -337,6 +337,10 @@ pub struct Param {
 
     /// Parameter attributes (like #[diplomat::demo(label = "Out")])
     pub attrs: Attrs,
+
+    /// True when an `impl Fn` / `impl Trait` parameter explicitly declared `+ 'static`.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub is_static: bool,
 }
 
 impl Param {
@@ -375,6 +379,14 @@ impl Param {
         };
 
         let attrs = Attrs::from_attrs(&t.attrs, module_location);
+        let is_static = matches!(
+            t.ty.as_ref(),
+            syn::Type::ImplTrait(tr)
+                if tr.bounds.iter().any(|b| matches!(
+                    b,
+                    syn::TypeParamBound::Lifetime(syn::Lifetime { ident, .. }) if ident == "static"
+                ))
+        );
 
         Param {
             name: (&ident.ident).spanned_into(module_location),
@@ -383,6 +395,7 @@ impl Param {
                 location: Some(t.span().spanned_into(module_location)),
             },
             attrs,
+            is_static,
         }
     }
 }

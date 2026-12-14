@@ -664,6 +664,7 @@ impl<'ast> LoweringContext<'ast> {
                 self.attr_validator.as_ref(),
                 &mut self.errors,
             )),
+            is_static: false,
         })
     }
 
@@ -1116,7 +1117,9 @@ impl<'ast> LoweringContext<'ast> {
                     ltl.lower_generics(&path.lifetimes[..], &trt.lifetimes, ty.ty.is_self());
 
                 Ok(Type::ImplTrait(P::build_trait_path(TraitPath::new(
-                    lifetimes, tcx_id,
+                    lifetimes,
+                    tcx_id,
+                    trt.may_be_static,
                 ))))
             }
             ast::TypeName::Reference(lifetime, mutability, ref_ty) => match ref_ty.as_ref() {
@@ -1569,6 +1572,7 @@ impl<'ast> LoweringContext<'ast> {
                     name: None,
                     attrs: None,
                     docs: None,
+                    is_static: false,
                 })))
             }
             ast::TypeName::Unit => {
@@ -1948,7 +1952,7 @@ impl<'ast> LoweringContext<'ast> {
                 ));
                 Err(())
             }
-            ast::TypeName::ImplTrait(_) => {
+            ast::TypeName::ImplTrait(..) => {
                 self.errors.push(LoweringError::other(
                     "Trait impls can only be an input type".into(),
                 ));
@@ -2121,7 +2125,7 @@ impl<'ast> LoweringContext<'ast> {
                 );
 
                 Ok((
-                    TraitParamSelf::new(TraitPath::new(lifetimes, tcx_id)),
+                    TraitParamSelf::new(TraitPath::new(lifetimes, tcx_id, false)),
                     param_ltl,
                 ))
             } else {
@@ -2134,7 +2138,7 @@ impl<'ast> LoweringContext<'ast> {
                 );
 
                 Ok((
-                    TraitParamSelf::new(TraitPath::new(type_lifetimes, tcx_id)),
+                    TraitParamSelf::new(TraitPath::new(type_lifetimes, tcx_id, false)),
                     param_ltl,
                 ))
             }
@@ -2159,12 +2163,19 @@ impl<'ast> LoweringContext<'ast> {
         in_path: &ast::Path,
     ) -> Result<Param, ()> {
         let name = self.lower_ident(&param.name, "param name");
-        let ty = self.lower_type::<InputOnly>(
+        let mut ty = self.lower_type::<InputOnly>(
             &((&param.ty).into()),
             ltl,
             TypeLoweringContext::Method,
             in_path,
         );
+        if let Ok(ref mut ty) = ty {
+            match ty {
+                Type::Callback(cb) => cb.is_static |= param.is_static,
+                Type::ImplTrait(tp) => tp.is_static |= param.is_static,
+                _ => {}
+            }
+        }
 
         // No parent attrs because parameters do not have a strictly clear parent.
         let attrs =
